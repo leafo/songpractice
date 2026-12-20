@@ -28,6 +28,12 @@ Try **Refrain 3** in Honey I Sure Miss You. Choose **Loop section**, set speed t
 
 When you start a song, FFmpeg decodes it to stereo PCM on a worker thread. One decoded track stays in memory. Speed changes restart processing from the playback position and can produce a short interruption. The clock follows frames consumed from SDL's queue. Output-device and Bluetooth latency can still affect perceived sync.
 
+## Add a recording
+
+Put the recording beside the other MP3s and ask the agent in this repository to **“Add `Artist - Title.mp3` to Song Practice.”** [AGENTS.md](AGENTS.md) points to the [transcription workflow](TRANSCRIBING.md) for listening, mapping beats, aligning words and pitches, and checking the result. Restart the app to pick up new files.
+
+For manual authoring, run `python3 tools/prepare_song.py "../Artist - Title.mp3" artist-title`. Fill in the musical fields in the generated draft, run `cargo run --locked -- --check songs/artist-title.json.draft`, then remove the `.draft` suffix. The helper needs FFmpeg and ffprobe. It extracts metadata and timing information. Transcription happens separately.
+
 ## Song format v1
 
 Copy [honey.json](songs/honey.json) or [weather.json](songs/weather.json) into another file in `songs/`, edit it, then restart. Each file describes one arrangement. Times are seconds from the original audio start, excluding the generated count-in. Bar and beat numbers start at one.

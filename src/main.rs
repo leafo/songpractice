@@ -2,7 +2,7 @@ mod audio;
 mod export;
 mod song;
 mod view;
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use audio::{Audio, Clock, Play};
 use eframe::egui::*;
 use song::Song;
@@ -24,12 +24,57 @@ fn library() -> Result<Vec<Arc<Song>>> {
     ensure!(!paths.is_empty(), "No song files found");
     paths.iter().map(|p| Song::load(p).map(Arc::new)).collect()
 }
+fn check_song(path: &std::path::Path) -> Result<()> {
+    let song = Song::load(path)?;
+    ensure!(
+        !song.title.trim().is_empty() && !song.key.trim().is_empty(),
+        "Missing title or key"
+    );
+    ensure!(
+        song.lyrics
+            .windows(2)
+            .all(|pair| pair[0].times.last().unwrap() <= &pair[1].times[0]),
+        "Overlapping lyric lines. Check the previous release and the next entrance."
+    );
+    ensure!(
+        song.notes.windows(2).all(|pair| pair[0].0 <= pair[1].0),
+        "Sort notes by start time"
+    );
+    let samples = audio::decode(&song.audio).with_context(|| song.audio.display().to_string())?;
+    let seconds = samples.len() as f64 / (2 * audio::RATE) as f64;
+    ensure!(
+        (seconds - song.duration).abs() <= 0.05,
+        "Decoded {:.3} s but chart specifies {:.3} s. Check the recording and count-in offset.",
+        seconds,
+        song.duration
+    );
+    println!(
+        "{} — {:.3} s, {} bars, {} chord events, {} lyric lines, {} notes",
+        song.title,
+        seconds,
+        song.grid.len().div_ceil(song.beats_per_bar),
+        song.chords.len(),
+        song.lyrics.len(),
+        song.notes.len()
+    );
+    Ok(())
+}
 fn main() -> Result<()> {
     let args = std::env::args().collect::<Vec<_>>();
+    if args.get(1).is_some_and(|a| a == "--check") {
+        ensure!(
+            args.len() >= 3,
+            "Usage: songpractice --check SONG.json [SONG.json …]"
+        );
+        for path in &args[2..] {
+            check_song(path.as_ref()).with_context(|| path.clone())?;
+        }
+        return Ok(());
+    }
     if args.len() > 1 {
         ensure!(
             matches!(args[1].as_str(), "--export" | "--snapshot") && (4..=5).contains(&args.len()),
-            "Usage: songpractice [--export SONG.json OUTPUT.mp4 [length] | --snapshot SONG.json OUTPUT.png [position]]"
+            "Usage: songpractice [--check SONG.json … | --export SONG.json OUTPUT.mp4 [length] | --snapshot SONG.json OUTPUT.png [position]]"
         );
         return export::render(
             Arc::new(Song::load(args[2].as_ref())?),
