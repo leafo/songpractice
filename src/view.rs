@@ -1,0 +1,437 @@
+use crate::{audio::Clock, song::Song};
+use eframe::egui::{self, *};
+pub const BG: Color32 = Color32::from_rgb(16, 25, 37);
+pub const MINT: Color32 = Color32::from_rgb(112, 226, 199);
+pub const GOLD: Color32 = Color32::from_rgb(255, 202, 112);
+pub const WHITE: Color32 = Color32::from_rgb(247, 245, 237);
+pub const GREY: Color32 = Color32::from_rgb(168, 186, 201);
+const PANEL: Color32 = Color32::from_rgb(25, 40, 57);
+const GRID: Color32 = Color32::from_rgb(46, 64, 83);
+const BLUE: Color32 = Color32::from_rgb(136, 183, 238);
+const HEAD: f32 = 360.;
+pub fn setup(ctx: &Context) {
+    ctx.all_styles_mut(|s| {
+        s.visuals.widgets.inactive.bg_fill = GRID;
+        s.visuals.widgets.inactive.weak_bg_fill = GRID;
+        s.visuals.widgets.inactive.fg_stroke.color = WHITE;
+        s.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(50, 82, 98);
+        s.visuals.selection.bg_fill = Color32::from_rgb(31, 88, 83);
+        s.visuals.extreme_bg_color = BG;
+        s.visuals.panel_fill = PANEL;
+        s.visuals.window_fill = PANEL;
+        s.visuals.override_text_color = None;
+        for font in s.text_styles.values_mut() {
+            font.size = font.size.max(14.);
+        }
+    });
+    let mut fonts = FontDefinitions::default();
+    if let Ok(bytes) = std::fs::read("/usr/share/fonts/TTF/Lato-Bold.ttf") {
+        fonts
+            .font_data
+            .insert("Lato".into(), FontData::from_owned(bytes).into());
+        fonts
+            .families
+            .get_mut(&FontFamily::Proportional)
+            .unwrap()
+            .insert(0, "Lato".into());
+        ctx.set_fonts(fonts);
+    }
+}
+struct Canvas {
+    p: Painter,
+    area: Rect,
+    x: f32,
+    y: f32,
+    k: f32,
+}
+impl Canvas {
+    fn pt(&self, x: f32, y: f32) -> Pos2 {
+        self.area.min + vec2(x * self.x, y * self.y)
+    }
+    fn rect(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect::from_min_size(self.pt(x, y), vec2(w * self.x, h * self.y))
+    }
+    fn fill(&self, r: Rect, round: f32, c: Color32) {
+        self.p.rect_filled(r, round * self.k, c);
+    }
+    fn line(&self, a: (f32, f32), b: (f32, f32), w: f32, c: Color32) {
+        self.p.line_segment(
+            [self.pt(a.0, a.1), self.pt(b.0, b.1)],
+            Stroke::new((self.k * w).max(0.7), c),
+        );
+    }
+    fn txt(&self, x: f32, y: f32, a: Align2, t: &str, size: f32, c: Color32) {
+        self.p
+            .text(self.pt(x, y), a, t, FontId::proportional(size * self.k), c);
+    }
+    fn diagram(&self, x: f32, shape: &str, col: Color32) {
+        let frets = shape.as_bytes();
+        let base = if !frets.contains(&b'0')
+            || *frets.iter().filter(|&&v| v != b'x').max().unwrap_or(&b'0') > b'4'
+        {
+            frets
+                .iter()
+                .filter(|&&v| v > b'0' && v <= b'9')
+                .min()
+                .copied()
+                .unwrap_or(b'1')
+                - b'0'
+        } else {
+            1
+        };
+        let barre =
+            frets.iter().filter(|&&v| v == base + b'0').count() >= 2 && !frets.contains(&b'0');
+        for j in 0..=4 {
+            let y = 54. + j as f32 * 21.;
+            self.line(
+                (x, y),
+                (x + 105., y),
+                if j == 0 && base == 1 { 3. } else { 1.3 },
+                GREY,
+            )
+        }
+        if base > 1 || barre {
+            self.txt(
+                x - 14.,
+                65.,
+                Align2::RIGHT_CENTER,
+                &base.to_string(),
+                16.,
+                col,
+            )
+        }
+        for (i, &v) in frets.iter().enumerate() {
+            let u = x + i as f32 * 21.;
+            self.line((u, 54.), (u, 138.), 1.2, GREY);
+            if v == b'x' {
+                self.txt(u, 36., Align2::CENTER_CENTER, "×", 18., col)
+            } else if v == b'0' {
+                self.p
+                    .circle_stroke(self.pt(u, 36.), 4. * self.k, Stroke::new(1.7 * self.k, col));
+            }
+        }
+        if barre {
+            let j = frets.iter().position(|&v| v != b'x').unwrap();
+            self.fill(
+                self.rect(
+                    x + j as f32 * 21. - 7.,
+                    57.,
+                    (5 - j) as f32 * 21. + 14.,
+                    15.,
+                ),
+                8.,
+                col,
+            )
+        }
+        for (i, &v) in frets.iter().enumerate() {
+            if v > b'0' && v <= b'9' {
+                self.p.circle_filled(
+                    self.pt(x + i as f32 * 21., 64.5 + (v - b'0' - base) as f32 * 21.),
+                    7.7 * self.k,
+                    col,
+                );
+            }
+        }
+    }
+}
+pub fn time_at(s: &Song, t: f64, fraction: f32, zoom: f32) -> f64 {
+    s.time(s.beat(t) + ((fraction * 1280. - HEAD) / (76. * zoom)) as f64)
+        .clamp(0., s.duration)
+}
+pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32) {
+    let (x, y) = (r.width() / 1280., r.height() / 720.);
+    let cv = Canvas {
+        p: p.with_clip_rect(r),
+        area: r,
+        x,
+        y,
+        k: x.min(y),
+    };
+    let v = &cv;
+    let mid = Align2::CENTER_CENTER;
+    let left = Align2::LEFT_CENTER;
+    let t = clock.t;
+    let counting = clock.remaining > 0.;
+    let q = s.beat(t - clock.remaining);
+    let px = 76. * zoom;
+    let pos = |k: f64| HEAD + (k - q) as f32 * px;
+    let at = |a: f64| pos(s.beat(a));
+    let b = s.beat(t).floor().max(0.) as usize;
+    let j = s
+        .chords
+        .partition_point(|&(n, k, _)| (n - 1) * s.beats_per_bar + k - 1 <= b)
+        - 1;
+    v.fill(r, 0., BG);
+    for (i, xx, col, label) in [
+        (j, 38., MINT, if counting { "GET READY" } else { "PLAY" }),
+        (j + 1, 464., WHITE, "NEXT"),
+    ] {
+        if let Some((_, _, name)) = s.chords.get(i) {
+            v.txt(xx, 38., left, label, 18., col);
+            v.txt(xx, 99., left, name, 68., col);
+            v.diagram(xx + 238., &s.shapes[name], col);
+        } else {
+            v.txt(xx, 84., left, "Final chord", 32., GREY)
+        }
+    }
+    for x in [426., 852.] {
+        v.line((x, 25.), (x, 137.), 2., GRID)
+    }
+    v.txt(890., 43., left, &s.title, 29., WHITE);
+    v.txt(
+        890.,
+        89.,
+        left,
+        &s.sections[s.section(t)].1.to_uppercase(),
+        18.,
+        GOLD,
+    );
+    v.txt(
+        1240.,
+        89.,
+        Align2::RIGHT_CENTER,
+        &format!("{} major    /    {}/4", s.key, s.beats_per_bar),
+        18.,
+        GREY,
+    );
+    v.fill(v.rect(890., 120., 350., 5.), 2., GRID);
+    v.fill(
+        v.rect(890., 120., 350. * (t / s.duration) as f32, 5.),
+        2.,
+        MINT,
+    );
+    v.fill(v.rect(0., 158., 1280., 397.), 0., PANEL);
+    let mut pitches: Vec<_> = s.notes.iter().map(|n| n.2).collect();
+    pitches.sort_unstable();
+    pitches.dedup();
+    let lo = *pitches.first().unwrap_or(&48) as f32;
+    let hi = *pitches.last().unwrap_or(&60) as f32;
+    let py = |m: u8| {
+        let rank = pitches.len() - pitches.partition_point(|&n| n <= m);
+        let steps = (pitches.len() - 1).max(1) as f32;
+        289. + 188. * (0.6 * rank as f32 / steps + 0.4 * (hi - m as f32) / (hi - lo).max(1.))
+    };
+    for &m in &pitches {
+        v.line((66., py(m)), (1280., py(m)), 1., GRID)
+    }
+    let meter = s.beats_per_bar;
+    for k in (q - HEAD as f64 / px as f64).floor() as i32
+        ..=((q + 930. / px as f64).ceil() as i32).min(s.grid.len() as i32 - 1)
+    {
+        let x = pos(k as f64);
+        let down = k % meter as i32 == 0;
+        v.line(
+            (x, 220.),
+            (x, 555.),
+            if down { 2. } else { 1. },
+            if down {
+                Color32::from_rgb(90, 112, 135)
+            } else {
+                GRID
+            },
+        );
+        if down && k >= 0 {
+            v.txt(
+                x + 10.,
+                249.,
+                left,
+                &(k as usize / meter + 1).to_string(),
+                19.,
+                WHITE,
+            )
+        } else {
+            v.p.circle_filled(v.pt(x + 10., 249.), 2. * v.k, GREY);
+        }
+    }
+    for (i, (_, _, name)) in s.chords.iter().enumerate() {
+        let a = pos(s.chord(i));
+        if a > 1280. {
+            break;
+        }
+        let z = if i + 1 < s.chords.len() {
+            pos(s.chord(i + 1))
+        } else {
+            1500.
+        };
+        if z < 0. {
+            continue;
+        }
+        let on = i == j && !counting;
+        v.fill(
+            v.rect(a + 2., 165., (z - a - 5.).max(1.), 55.),
+            7.,
+            if on {
+                Color32::from_rgb(32, 83, 81)
+            } else {
+                Color32::from_rgb(42, 63, 86)
+            },
+        );
+        v.txt(
+            (a + 14.).max(HEAD + 13.).min(z - 85.).max(a + 5.),
+            192.,
+            left,
+            name,
+            33f32.min((z - a) * 0.42),
+            if on { MINT } else { WHITE },
+        );
+    }
+    for &(a, z, m) in &s.notes {
+        let l = at(a);
+        let end = at(z);
+        if end < 0. || l > 1280. {
+            continue;
+        }
+        v.fill(
+            v.rect(l, py(m) - 6.7, (end - l - 2.).max(3.), 13.4),
+            7.,
+            if !counting && a <= t && t < z {
+                GOLD
+            } else {
+                BLUE
+            },
+        );
+    }
+    let mut right = -10000.;
+    for line in &s.lyrics {
+        if at(*line.times.last().unwrap()) < -300. || at(line.times[0]) > 1500. {
+            continue;
+        }
+        for (w, pair) in line.words.iter().zip(line.times.windows(2)) {
+            let (a, z) = (pair[0], pair[1]);
+            let gal = v.p.layout_no_wrap(
+                w.clone(),
+                FontId::proportional(23. * v.k * zoom.min(1.)),
+                if !counting && a <= t && t < z {
+                    GOLD
+                } else {
+                    WHITE
+                },
+            );
+            let w = gal.size().x / x;
+            let l = ((at(a) + at(z)) * 0.5 - w / 2.).max(right + 6.);
+            v.p.galley(v.pt(l, 523.) - vec2(0., gal.size().y / 2.), gal, WHITE);
+            right = l + w;
+        }
+    }
+    v.fill(
+        v.rect(0., 158., HEAD, 397.),
+        0.,
+        Color32::from_black_alpha(125),
+    );
+    v.fill(v.rect(0., 158., 65., 397.), 0., BG);
+    v.txt(10., 249., left, "BAR", 14., GREY);
+    for &m in &pitches {
+        let n = [
+            "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+        ][(m % 12) as usize];
+        v.txt(
+            10.,
+            py(m),
+            left,
+            &format!("{n}{}", m as i16 / 12 - 1),
+            13.,
+            GREY,
+        )
+    }
+    v.line((HEAD, 158.), (HEAD, 495.), 3., GOLD);
+    for (h, dy) in [(157., 14.), (560., -12.)] {
+        v.p.add(Shape::convex_polygon(
+            vec![v.pt(HEAD - 11., h), v.pt(HEAD + 11., h), v.pt(HEAD, h + dy)],
+            GOLD,
+            Stroke::NONE,
+        ));
+    }
+    if counting {
+        let step = ((1. - (clock.remaining + s.lead(t)) / s.count(t)) * meter as f64)
+            .max(0.)
+            .floor() as usize;
+        let dx = (580. / meter as f32).min(114.);
+        v.fill(
+            v.rect(
+                640. - dx * meter as f32 / 2. - 20.,
+                288.,
+                dx * meter as f32 + 40.,
+                173.,
+            ),
+            16.,
+            BG,
+        );
+        v.txt(640., 320., mid, "COUNT-IN", 23., GOLD);
+        for k in 0..meter {
+            let u = 640. + (k as f32 + 0.5 - meter as f32 / 2.) * dx;
+            v.fill(
+                v.rect(u - dx * 0.4, 354., dx * 0.8, 84.),
+                12.,
+                if k == step && clock.remaining + s.lead(t) <= s.count(t) {
+                    GOLD
+                } else {
+                    GRID
+                },
+            );
+            v.txt(
+                u,
+                396.,
+                mid,
+                &(k + 1).to_string(),
+                44.,
+                if k == step { BG } else { WHITE },
+            );
+        }
+        v.txt(
+            640.,
+            625.,
+            mid,
+            &format!("Start on {}", s.chords[j].2),
+            45.,
+            MINT,
+        );
+        return;
+    }
+    let idx = s.lyrics.partition_point(|l| *l.times.last().unwrap() < t);
+    if let Some(l) = s.lyrics.get(idx).filter(|l| l.times[0] - t < 4.5) {
+        let mut job = egui::text::LayoutJob::default();
+        for (i, w) in l.words.iter().enumerate() {
+            let col = if t < l.times[i] {
+                WHITE
+            } else if t < l.times[i + 1] {
+                GOLD
+            } else {
+                GREY
+            };
+            job.append(
+                w,
+                if i == 0 { 0. } else { 12. * v.k },
+                TextFormat::simple(FontId::proportional(48. * v.k), col),
+            );
+        }
+        let g = v.p.layout_job(job);
+        v.p.galley(v.pt(640., 617.) - g.size() * 0.5, g, WHITE);
+        if let Some(next) = s
+            .lyrics
+            .get(idx + 1)
+            .filter(|n| n.times[0] - l.times.last().unwrap() < 8.)
+        {
+            v.txt(640., 682., mid, &next.words.join(" "), 25., GREY)
+        }
+    } else {
+        let sec = s.section(t);
+        let label = &s.sections[sec].1;
+        v.txt(
+            640.,
+            615.,
+            mid,
+            if j + 1 == s.chords.len() {
+                "Let it ring"
+            } else if label.contains("Verse") || label.contains("Refrain") {
+                "Instrumental"
+            } else {
+                label
+            },
+            40.,
+            MINT,
+        );
+        if let Some(next) = s.lyrics.get(idx) {
+            v.txt(640., 676., mid, &next.words.join(" "), 25., GREY)
+        }
+    }
+}

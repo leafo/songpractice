@@ -1,0 +1,521 @@
+mod audio;
+mod export;
+mod song;
+mod view;
+use anyhow::{Result, ensure};
+use audio::{Audio, Clock, Play};
+use eframe::egui::*;
+use song::Song;
+use std::{path::PathBuf, sync::Arc};
+use view::{BG, GOLD, GREY, MINT, WHITE};
+
+fn library() -> Result<Vec<Arc<Song>>> {
+    let dir = PathBuf::from(if std::path::Path::new("songs").is_dir() {
+        "."
+    } else {
+        env!("CARGO_MANIFEST_DIR")
+    })
+    .join("songs");
+    let mut paths = std::fs::read_dir(dir)?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    paths.retain(|p| p.extension().is_some_and(|x| x == "json"));
+    paths.sort();
+    ensure!(!paths.is_empty(), "No song files found");
+    paths.iter().map(|p| Song::load(p).map(Arc::new)).collect()
+}
+fn main() -> Result<()> {
+    let args = std::env::args().collect::<Vec<_>>();
+    if args.len() > 1 {
+        ensure!(
+            matches!(args[1].as_str(), "--export" | "--snapshot") && (4..=5).contains(&args.len()),
+            "Usage: songpractice [--export SONG.json OUTPUT.mp4 [length] | --snapshot SONG.json OUTPUT.png [position]]"
+        );
+        return export::render(
+            Arc::new(Song::load(args[2].as_ref())?),
+            args[3].as_ref(),
+            args.get(4).map(|a| a.parse()).transpose()?,
+            args[1] == "--snapshot",
+        );
+    }
+    let songs = library()?;
+    let options = eframe::NativeOptions {
+        viewport: ViewportBuilder::default()
+            .with_inner_size([1280., 850.])
+            .with_min_inner_size([960., 680.]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Song Practice",
+        options,
+        Box::new(move |cc| {
+            view::setup(&cc.egui_ctx);
+            Ok(Box::new(App::new(songs)))
+        }),
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))
+}
+fn time(t: f64) -> String {
+    format!("{}:{:02}", t as u32 / 60, t as u32 % 60)
+}
+struct App {
+    songs: Vec<Arc<Song>>,
+    index: usize,
+    audio: Audio,
+    clock: Clock,
+    playing: bool,
+    count: bool,
+    speed: u32,
+    zoom: f32,
+    repeat: bool,
+    a: usize,
+    b: usize,
+    error: String,
+    resume: bool,
+    export: Option<(std::process::Child, PathBuf)>,
+    message: String,
+}
+impl App {
+    fn new(songs: Vec<Arc<Song>>) -> Self {
+        let b = songs[0].sections.get(1).map_or(1, |e| e.0 - 1);
+        Self {
+            songs,
+            index: 0,
+            audio: Audio::new(),
+            clock: Clock::default(),
+            playing: false,
+            count: true,
+            speed: 100,
+            zoom: 1.,
+            repeat: false,
+            a: 1,
+            b,
+            error: String::new(),
+            resume: false,
+            export: None,
+            message: String::new(),
+        }
+    }
+    fn play(&mut self, count: bool) {
+        let s = self.songs[self.index].clone();
+        let range = self.repeat.then(|| (s.bar(self.a - 1), s.bar(self.b)));
+        let mut start = self.clock.t;
+        if start >= s.duration - 0.001 {
+            start = 0.;
+        }
+        if let Some((a, b)) = range
+            && !(a..b).contains(&start)
+        {
+            start = a;
+        }
+        self.clock = Clock {
+            t: start,
+            remaining: if count { s.count(start) } else { 0. },
+            done: false,
+        };
+        self.error.clear();
+        self.playing = true;
+        self.audio.send(Some(Play {
+            song: s,
+            start,
+            count,
+            speed: self.speed as f64 / 100.,
+            repeat: range,
+        }));
+    }
+    fn pause(&mut self) {
+        self.playing = false;
+        self.clock.remaining = 0.;
+        self.audio.send(None);
+    }
+    fn toggle(&mut self) {
+        if self.playing {
+            self.pause()
+        } else {
+            self.play(self.count)
+        }
+    }
+    fn seek(&mut self, t: f64) {
+        let s = &self.songs[self.index];
+        self.clock.t = t.clamp(0., s.duration);
+        if self.repeat && !(s.bar(self.a - 1)..s.bar(self.b)).contains(&t) {
+            self.repeat = false
+        }
+        if self.playing {
+            self.play(false)
+        }
+    }
+    fn toggle_loop(&mut self) {
+        self.repeat = !self.repeat;
+        if self.repeat {
+            self.clock.t = self.songs[self.index].bar(self.a - 1);
+        }
+        if self.playing {
+            self.play(false)
+        }
+    }
+    fn start_export(&mut self) -> Result<()> {
+        let song = &self.songs[self.index];
+        let dir = song.path.parent().unwrap().join("../exports");
+        std::fs::create_dir_all(&dir)?;
+        let stem = song.path.file_stem().unwrap().to_string_lossy();
+        let mut output = dir.join(format!("{stem}.mp4"));
+        let mut n = 2;
+        while output.exists() {
+            output = dir.join(format!("{stem}-{n}.mp4"));
+            n += 1;
+        }
+        let child = std::process::Command::new(std::env::current_exe()?)
+            .arg("--export")
+            .arg(&song.path)
+            .arg(&output)
+            .spawn()?;
+        self.export = Some((child, output));
+        self.message.clear();
+        Ok(())
+    }
+    fn controls(&mut self, ui: &mut Ui) {
+        let s = self.songs[self.index].clone();
+        let active = s.section(self.clock.t);
+        let bar = (s.beat(self.clock.t).max(0.) as usize / s.beats_per_bar + 1)
+            .min(s.grid.len().div_ceil(s.beats_per_bar));
+        let old_speed = self.speed;
+        let key = |k| {
+            !ui.ctx().egui_wants_keyboard_input()
+                && ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, k))
+        };
+        if key(Key::Space) {
+            self.toggle()
+        }
+        if key(Key::L) {
+            self.toggle_loop()
+        }
+        if key(Key::Home) {
+            self.seek(0.)
+        }
+        if key(Key::ArrowLeft) {
+            self.seek(s.bar(bar.saturating_sub(2)))
+        }
+        if key(Key::ArrowRight) {
+            self.seek(s.bar(bar))
+        }
+        if key(Key::ArrowDown) {
+            self.speed = (self.speed - 5).max(40)
+        }
+        if key(Key::ArrowUp) {
+            self.speed = (self.speed + 5).min(125)
+        }
+        if key(Key::F) {
+            ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(
+                !ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false)),
+            ))
+        }
+        ui.spacing_mut().interact_size.y = 32.;
+        ui.spacing_mut().button_padding = vec2(11., 6.);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("SONG PRACTICE").color(MINT).size(16.));
+            ui.separator();
+            let mut idx = self.index;
+            ComboBox::from_id_salt("songs")
+                .width(220.)
+                .selected_text(&s.title)
+                .show_ui(ui, |ui| {
+                    for (i, s) in self.songs.iter().enumerate() {
+                        ui.selectable_value(&mut idx, i, &s.title);
+                    }
+                });
+            if idx != self.index {
+                self.pause();
+                self.index = idx;
+                self.clock = Clock::default();
+                self.repeat = false;
+                self.a = 1;
+                self.b = self.songs[idx].sections.get(1).map_or(1, |x| x.0 - 1);
+                self.error.clear();
+                return;
+            }
+            ui.label(RichText::new(&s.artist).color(GREY));
+            ui.separator();
+            ComboBox::from_id_salt("sections")
+                .width(122.)
+                .selected_text(&s.sections[active].1)
+                .show_ui(ui, |ui| {
+                    for (i, (b, name)) in s.sections.iter().enumerate() {
+                        if ui
+                            .selectable_label(i == active, format!("{b:02}    {name}"))
+                            .clicked()
+                        {
+                            self.seek(s.bar(b - 1));
+                        }
+                    }
+                });
+            if ui.button("Loop section").clicked() {
+                self.a = s.sections[active].0;
+                self.b = s
+                    .sections
+                    .get(active + 1)
+                    .map_or(s.grid.len().div_ceil(s.beats_per_bar), |x| x.0 - 1);
+                self.repeat = false;
+                self.toggle_loop()
+            }
+            if ui
+                .add_enabled(
+                    self.export.is_none(),
+                    Button::new(if self.export.is_some() {
+                        "Exporting…"
+                    } else {
+                        "Export MP4"
+                    }),
+                )
+                .on_hover_text("Full song at original speed with a count-in, saved in exports/")
+                .clicked()
+                && let Err(e) = self.start_export()
+            {
+                self.message = e.to_string()
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("+").clicked() {
+                    self.zoom = (self.zoom + 0.2).min(2.)
+                }
+                ui.label(format!("Zoom {:.0}%", self.zoom * 100.));
+                if ui.button("−").clicked() {
+                    self.zoom = (self.zoom - 0.2).max(0.8)
+                }
+            });
+        });
+        if !Arc::ptr_eq(&s, &self.songs[self.index]) {
+            return;
+        }
+        ui.add_space(5.);
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add(
+                    Button::new(
+                        RichText::new(if self.playing { "Pause" } else { "Play" })
+                            .color(BG)
+                            .size(17.),
+                    )
+                    .min_size(vec2(84., 34.))
+                    .fill(MINT),
+                )
+                .on_hover_text("Space")
+                .clicked()
+            {
+                self.toggle()
+            }
+            if ui.button("Restart").on_hover_text("Home").clicked() {
+                self.seek(0.)
+            }
+            ui.checkbox(&mut self.count, "Count-in");
+            ui.separator();
+            if ui.button("−5").clicked() {
+                self.speed = (self.speed - 5).max(40)
+            }
+            ComboBox::from_id_salt("speed")
+                .width(76.)
+                .selected_text(format!("{}%", self.speed))
+                .show_ui(ui, |ui| {
+                    for x in [40, 50, 60, 70, 75, 80, 90, 100, 110, 125] {
+                        ui.selectable_value(&mut self.speed, x, format!("{x}%"));
+                    }
+                });
+            if ui.button("+5").clicked() {
+                self.speed = (self.speed + 5).min(125)
+            }
+            ui.separator();
+            let old = (self.a, self.b);
+            ui.label("Bars");
+            ui.add(DragValue::new(&mut self.a).range(1..=self.b));
+            ui.label("to");
+            ui.add(
+                DragValue::new(&mut self.b).range(self.a..=s.grid.len().div_ceil(s.beats_per_bar)),
+            );
+            if ui
+                .selectable_label(
+                    self.repeat,
+                    if self.repeat { "Loop on" } else { "Loop off" },
+                )
+                .on_hover_text("L")
+                .clicked()
+            {
+                self.toggle_loop()
+            }
+            if old != (self.a, self.b) && self.repeat {
+                self.repeat = false;
+                self.toggle_loop()
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("{}   /   {}", time(self.clock.t), time(s.duration)))
+                        .color(WHITE)
+                        .size(16.),
+                );
+                ui.label(RichText::new(format!("Bar {bar}")).color(GOLD));
+            });
+        });
+        if old_speed != self.speed && self.playing {
+            self.play(self.clock.remaining > 0.)
+        }
+        let (r, res) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 24.), Sense::click_and_drag());
+        let x = |t: f64| r.left() + r.width() * (t / s.duration) as f32;
+        let p = ui.painter();
+        let y = r.center().y;
+        p.rect_filled(
+            Rect::from_min_max(pos2(r.left(), y - 3.), pos2(r.right(), y + 3.)),
+            3.,
+            Color32::from_gray(65),
+        );
+        p.rect_filled(
+            Rect::from_min_max(pos2(r.left(), y - 3.), pos2(x(self.clock.t), y + 3.)),
+            3.,
+            MINT,
+        );
+        if self.repeat {
+            p.rect_filled(
+                Rect::from_min_max(
+                    pos2(x(s.bar(self.a - 1)), y - 5.),
+                    pos2(x(s.bar(self.b)), y + 5.),
+                ),
+                2.,
+                GOLD.gamma_multiply(0.75),
+            );
+        }
+        for (i, _) in &s.sections {
+            let u = x(s.bar(*i - 1));
+            p.line_segment([pos2(u, y - 6.), pos2(u, y + 6.)], Stroke::new(1.2, GREY));
+        }
+        p.circle_filled(pos2(x(self.clock.t), y), 6., WHITE);
+        if res.drag_started() {
+            self.resume = self.playing;
+            self.pause()
+        }
+        if (res.clicked() || res.dragged())
+            && let Some(pt) = res.interact_pointer_pos()
+        {
+            self.seek(((pt.x - r.left()) / r.width()) as f64 * s.duration)
+        }
+        if res.drag_stopped() && self.resume {
+            self.play(false);
+            self.resume = false
+        }
+    }
+}
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        if let Some(c) = self.audio.poll() {
+            match c {
+                Ok(c) => {
+                    self.clock = c;
+                    self.playing = !c.done
+                }
+                Err(e) => {
+                    self.playing = false;
+                    self.error = e.to_string();
+                    self.clock.remaining = 0.
+                }
+            }
+        }
+        if let Some((child, out)) = &mut self.export {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(300));
+            match child.try_wait() {
+                Ok(None) => {}
+                status => {
+                    self.message = if status.is_ok_and(|r| r.is_some_and(|s| s.success())) {
+                        format!("Saved {}", out.display())
+                    } else {
+                        "Export failed. Check the terminal for FFmpeg errors.".into()
+                    };
+                    self.export = None;
+                }
+            }
+        }
+        if self.playing {
+            ui.ctx().request_repaint();
+        }
+        self.panel(ui);
+    }
+}
+impl App {
+    fn panel(&mut self, ui: &mut Ui) {
+        CentralPanel::default()
+            .frame(Frame::new().fill(BG).inner_margin(12))
+            .show(ui, |ui| {
+                self.controls(ui);
+                if !self.message.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(MINT, &self.message);
+                        if ui.small_button("Dismiss").clicked() {
+                            self.message.clear()
+                        }
+                    });
+                }
+                if !self.error.is_empty() {
+                    ui.colored_label(GOLD, &self.error);
+                }
+                let (r, res) = ui.allocate_exact_size(ui.available_size(), Sense::click());
+                let s = &self.songs[self.index];
+                view::draw(ui.painter(), r, s, self.clock, self.zoom);
+                if res.clicked()
+                    && let Some(pt) = res.interact_pointer_pos()
+                    && (0.22..0.78).contains(&((pt.y - r.top()) / r.height()))
+                {
+                    self.seek(view::time_at(
+                        s,
+                        self.clock.t,
+                        (pt.x - r.left()) / r.width(),
+                        self.zoom,
+                    ));
+                }
+            });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn keyboard_and_seek() {
+        let mut app = App::new(library().unwrap());
+        let ctx = Context::default();
+        view::setup(&ctx);
+        let key = |app: &mut App, key| {
+            let mut input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 850.))),
+                ..Default::default()
+            };
+            input.events.push(Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            });
+            ctx.run_ui(input, |ui| app.panel(ui)).textures_delta.clear();
+        };
+        key(&mut app, Key::ArrowDown);
+        assert_eq!(app.speed, 95);
+        key(&mut app, Key::ArrowRight);
+        assert_eq!(app.clock.t, app.songs[0].bar(1));
+        key(&mut app, Key::L);
+        assert!(app.repeat);
+        assert_eq!(app.clock.t, 0.);
+        app.seek(19.);
+        assert!(!app.repeat);
+        let s = &app.songs[0];
+        assert!((view::time_at(s, 19., 360. / 1280., 1.) - 19.).abs() < 1e-6);
+    }
+    #[test]
+    fn refrain_cues() {
+        let song = Song::load("songs/honey.json".as_ref()).unwrap();
+        for t in [71.45, 144.80, 190.55] {
+            let l = song
+                .lyrics
+                .iter()
+                .find(|l| l.times[0] <= t && *l.times.last().unwrap() > t)
+                .unwrap();
+            assert_eq!(l.words[l.times.partition_point(|&x| x <= t) - 1], "you’re");
+        }
+    }
+}

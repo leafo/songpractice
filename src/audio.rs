@@ -1,0 +1,381 @@
+use crate::song::Song;
+use anyhow::{Result, anyhow, ensure};
+use std::{
+    ffi::c_void,
+    path::Path,
+    process::Command,
+    sync::{Arc, mpsc},
+    time::Duration,
+};
+pub const RATE: usize = 44100;
+pub fn decode(path: &Path) -> Result<Vec<f32>> {
+    let result = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-i"])
+        .arg(path)
+        .args(["-vn", "-ac", "2", "-ar", "44100", "-f", "f32le", "-"])
+        .output()?;
+    ensure!(
+        result.status.success() && !result.stdout.is_empty(),
+        "Decode failed: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    Ok(result
+        .stdout
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(f32::from_le_bytes)
+        .collect())
+}
+type State = *mut c_void;
+#[link(name = "rubberband")]
+unsafe extern "C" {
+    fn rubberband_new(rate: u32, ch: u32, opt: i32, ratio: f64, pitch: f64) -> State;
+    fn rubberband_delete(s: State);
+    fn rubberband_get_preferred_start_pad(s: State) -> u32;
+    fn rubberband_get_start_delay(s: State) -> u32;
+    fn rubberband_process(s: State, buf: *const *const f32, n: u32, end: i32);
+    fn rubberband_available(s: State) -> i32;
+    fn rubberband_retrieve(s: State, buf: *const *mut f32, n: u32) -> u32;
+}
+// Each processor lives on the audio producer thread. SDL only consumes queued PCM.
+struct Stretch {
+    s: State,
+    pad: usize,
+    skip: usize,
+}
+impl Drop for Stretch {
+    fn drop(&mut self) {
+        unsafe { rubberband_delete(self.s) }
+    }
+}
+impl Stretch {
+    fn new(speed: f64) -> Result<Self> {
+        // Realtime, single threaded, stereo together, R3 finer engine.
+        unsafe {
+            let s = rubberband_new(RATE as u32, 2, 0x30010001, 1. / speed, 1.);
+            ensure!(!s.is_null(), "Cannot initialize Rubber Band");
+            Ok(Self {
+                s,
+                pad: rubberband_get_preferred_start_pad(s) as usize,
+                skip: rubberband_get_start_delay(s) as usize,
+            })
+        }
+    }
+    fn block(&mut self, src: &[f32], cursor: &mut usize, out: &mut Vec<f32>) {
+        let mut l = [0f32; 1024];
+        let mut r = l;
+        // Both planar buffers outlive each synchronous C call. Never request more than their capacity.
+        unsafe {
+            let available = rubberband_available(self.s);
+            if available < 0 {
+                out.resize(2048, 0.);
+                return;
+            }
+            if available > 0 {
+                let n = rubberband_retrieve(
+                    self.s,
+                    [l.as_mut_ptr(), r.as_mut_ptr()].as_ptr(),
+                    available.min(1024) as u32,
+                ) as usize;
+                for i in self.skip.min(n)..n {
+                    out.extend([l[i], r[i]])
+                }
+                self.skip = self.skip.saturating_sub(n);
+                return;
+            }
+            let mut n = self.pad.min(1024);
+            self.pad -= n;
+            if n == 0 {
+                n = (src.len() / 2 - *cursor).min(1024);
+                for i in 0..n {
+                    l[i] = src[2 * (*cursor + i)];
+                    r[i] = src[2 * (*cursor + i) + 1]
+                }
+                *cursor += n;
+            }
+            rubberband_process(
+                self.s,
+                [l.as_ptr(), r.as_ptr()].as_ptr(),
+                n as u32,
+                (*cursor == src.len() / 2) as i32,
+            );
+        }
+    }
+}
+pub fn clicks(song: &Song, start: f64, speed: f64) -> Vec<f32> {
+    let beats = song.beats_per_bar;
+    let period = song.count(start) / beats as f64 / speed;
+    let lead = song.lead(start) / speed;
+    let mut v = vec![0.; 2 * (period * RATE as f64 * beats as f64).round() as usize];
+    for i in 0..beats {
+        let start = ((lead + i as f64 * period) * RATE as f64).round() as usize;
+        for (j, s) in v[start * 2..]
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .take(4000)
+            .enumerate()
+        {
+            let t = j as f32 / RATE as f32;
+            let f = if i == 0 { 1250. } else { 880. };
+            let p = std::f32::consts::TAU * t * f;
+            s.fill(
+                0.5 * (-75. * t).exp()
+                    * (p.sin() + 0.32 * (p * 2.31).sin())
+                    * (1. - (-2500. * t).exp()),
+            );
+        }
+    }
+    v
+}
+#[derive(Clone)]
+pub struct Play {
+    pub song: Arc<Song>,
+    pub start: f64,
+    pub speed: f64,
+    pub count: bool,
+    pub repeat: Option<(f64, f64)>,
+}
+#[derive(Default, Clone, Copy)]
+pub struct Clock {
+    pub t: f64,
+    pub remaining: f64,
+    pub done: bool,
+}
+pub struct Audio {
+    tx: mpsc::Sender<(u64, Option<Play>)>,
+    rx: mpsc::Receiver<(u64, Result<Clock>)>,
+    id: u64,
+}
+impl Audio {
+    pub fn new() -> Self {
+        let (tx, cmd) = mpsc::channel();
+        let (status, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut cached = None;
+            let mut next = cmd.recv();
+            while let Ok((id, opt)) = next {
+                if let Some(play) = opt {
+                    match stream(&play, &mut cached, &cmd, &status, id) {
+                        Ok(Some(msg)) => {
+                            next = Ok(msg);
+                            continue;
+                        }
+                        Err(e) => {
+                            let _ = status.send((id, Err(e)));
+                        }
+                        _ => {}
+                    }
+                }
+                next = cmd.recv();
+            }
+        });
+        Self { tx, rx, id: 0 }
+    }
+    pub fn send(&mut self, p: Option<Play>) {
+        self.id += 1;
+        let _ = self.tx.send((self.id, p));
+    }
+    pub fn poll(&self) -> Option<Result<Clock>> {
+        self.rx
+            .try_iter()
+            .filter(|(id, _)| *id == self.id)
+            .map(|(_, c)| c)
+            .last()
+    }
+}
+type Msg = (u64, Option<Play>);
+fn stream(
+    p: &Play,
+    cached: &mut Option<(Arc<Song>, Vec<f32>)>,
+    cmd: &mpsc::Receiver<Msg>,
+    status: &mpsc::Sender<(u64, Result<Clock>)>,
+    id: u64,
+) -> Result<Option<Msg>> {
+    if !cached
+        .as_ref()
+        .is_some_and(|(s, _)| Arc::ptr_eq(s, &p.song))
+    {
+        *cached = Some((p.song.clone(), decode(&p.song.audio)?));
+    }
+    let data = &cached.as_ref().unwrap().1;
+    let sdl = sdl2::init().map_err(|e| anyhow!(e))?;
+    let audio = sdl.audio().map_err(|e| anyhow!(e))?;
+    let spec = sdl2::audio::AudioSpecDesired {
+        freq: Some(RATE as i32),
+        channels: Some(2),
+        samples: Some(512),
+    };
+    let queue = audio
+        .open_queue::<f32, _>(None, &spec)
+        .map_err(|e| anyhow!(e))?;
+    let rate = RATE as f64 / p.speed;
+    let end = p.repeat.map_or(p.song.duration, |r| r.1);
+    let frames = |t: f64| (t * rate).round() as usize;
+    let intro = if p.count {
+        clicks(&p.song, p.start, p.speed)
+    } else {
+        vec![]
+    };
+    let first = frames(end - p.start);
+    let mut sent = 0;
+    let mut start = p.start;
+    let mut pre = 0;
+    let mut out = Vec::with_capacity(2048);
+    let mut running = false;
+    loop {
+        let sample = |t: f64| 2 * ((t * RATE as f64).round() as usize).min(data.len() / 2);
+        let src = &data[sample(start)..sample(end)];
+        ensure!(!src.is_empty(), "Empty playback range");
+        let len = frames(end - start).max(1);
+        let mut stretch = if p.speed != 1. {
+            Some(Stretch::new(p.speed)?)
+        } else {
+            None
+        };
+        let mut cursor = 0;
+        let mut produced = 0;
+        loop {
+            match cmd.try_recv() {
+                Ok(msg) => return Ok(Some(msg)),
+                Err(mpsc::TryRecvError::Disconnected) => return Ok(None),
+                _ => {}
+            }
+            let queued = queue.size() as usize / 8;
+            if !running && (queued >= 4096 || produced == len) {
+                queue.resume();
+                running = true;
+            }
+            if produced == len && p.repeat.is_some() {
+                break;
+            }
+            if queued > 6144 || produced == len {
+                let elapsed = sent - queued;
+                let played = elapsed.saturating_sub(intro.len() / 2);
+                let done = produced == len && queued == 0;
+                let t = if done {
+                    end
+                } else if let Some((a, b)) = p.repeat
+                    && played >= first
+                {
+                    a + ((played - first) % frames(b - a).max(1)) as f64 / rate
+                } else {
+                    p.start + played as f64 / rate
+                };
+                let remaining = (intro.len() / 2).saturating_sub(elapsed) as f64 / rate;
+                let _ = status.send((id, Ok(Clock { t, remaining, done })));
+                if done {
+                    return Ok(None);
+                }
+                std::thread::sleep(Duration::from_millis(6));
+                continue;
+            }
+            out.clear();
+            if pre < intro.len() {
+                let z = (pre + 2048).min(intro.len());
+                out.extend_from_slice(&intro[pre..z]);
+                pre = z;
+            } else {
+                if let Some(st) = &mut stretch {
+                    st.block(src, &mut cursor, &mut out)
+                } else {
+                    let i = (produced * 2).min(src.len());
+                    out.extend_from_slice(&src[i..(i + 2048).min(src.len())]);
+                    if out.is_empty() {
+                        out.resize(2, 0.)
+                    }
+                }
+                out.truncate(2 * (len - produced));
+                if p.repeat.is_some() {
+                    for (i, pair) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                        let gain = (produced + i).min(len - produced - i).min(128) as f32 / 128.;
+                        for v in pair {
+                            *v *= gain
+                        }
+                    }
+                }
+                produced += out.len() / 2;
+            }
+            if !out.is_empty() {
+                queue.queue_audio(&out).map_err(|e| anyhow!(e))?;
+                sent += out.len() / 2;
+            }
+        }
+        start = p.repeat.unwrap().0;
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn preserve_pitch() {
+        let src: Vec<f32> = (0..RATE * 2)
+            .flat_map(|i| [(std::f32::consts::TAU * 440. * i as f32 / RATE as f32).sin() * 0.5; 2])
+            .collect();
+        for speed in [0.4, 0.5, 0.75, 1.25] {
+            let mut dsp = Stretch::new(speed).unwrap();
+            let mut cursor = 0;
+            let mut signal = vec![];
+            let mut out = vec![];
+            for _ in 0..1000 {
+                out.clear();
+                dsp.block(&src, &mut cursor, &mut out);
+                signal.extend(out.iter().step_by(2).copied());
+                if signal.len() >= RATE * 3 / 2 {
+                    break;
+                }
+            }
+            let hz = signal[RATE / 2..RATE * 3 / 2]
+                .windows(2)
+                .filter(|s| s[0] <= 0. && s[1] > 0.)
+                .count();
+            assert!(hz.abs_diff(440) < 3, "{speed}: {hz}");
+        }
+    }
+    #[test]
+    #[ignore = "requires the recordings, FFmpeg and SDL_AUDIODRIVER=dummy"]
+    fn transport() {
+        assert_eq!(std::env::var("SDL_AUDIODRIVER").unwrap(), "dummy");
+        let mut audio = Audio::new();
+        let wait = |audio: &Audio, check: &dyn Fn(Clock) -> bool| {
+            for _ in 0..700 {
+                if let Some(msg) = audio.poll() {
+                    let clock = msg.unwrap();
+                    if check(clock) {
+                        return clock;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            panic!("playback timeout")
+        };
+        for file in ["songs/honey.json", "songs/weather.json"] {
+            let song = Arc::new(Song::load(Path::new(file)).unwrap());
+            let mut p = Play {
+                song: song.clone(),
+                start: 0.,
+                speed: 1.,
+                count: true,
+                repeat: None,
+            };
+            audio.send(Some(p.clone()));
+            wait(&audio, &|c| c.remaining > 0.);
+            wait(&audio, &|c| c.t > 0.1);
+            p.start = 16.;
+            p.count = false;
+            p.repeat = Some((16., 16.6));
+            p.speed = 0.75;
+            audio.send(Some(p.clone()));
+            wait(&audio, &|c| c.t > 16.4);
+            wait(&audio, &|c| (16.0..16.14).contains(&c.t));
+            audio.send(None);
+            p.repeat = None;
+            p.speed = 0.5;
+            p.start = song.duration - 0.4;
+            audio.send(Some(p));
+            wait(&audio, &|c| c.done);
+        }
+    }
+}

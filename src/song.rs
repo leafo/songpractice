@@ -1,0 +1,162 @@
+use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
+
+#[derive(Deserialize)]
+pub struct Line {
+    pub words: Vec<String>,
+    pub times: Vec<f64>,
+}
+#[derive(Deserialize)]
+pub struct Song {
+    #[serde(skip)]
+    pub path: PathBuf,
+    version: u8,
+    pub title: String,
+    pub artist: String,
+    pub audio: PathBuf,
+    pub key: String,
+    pub duration: f64,
+    pub beats_per_bar: usize,
+    pub shapes: HashMap<String, String>,
+    pub sections: Vec<(usize, String)>,
+    pub chords: Vec<(usize, usize, String)>,
+    beats: Vec<Vec<f64>>,
+    pub lyrics: Vec<Line>,
+    pub notes: Vec<(f64, f64, u8)>,
+    #[serde(skip)]
+    pub grid: Vec<f64>,
+}
+impl Song {
+    pub fn load(path: &Path) -> Result<Self> {
+        let mut s: Self = serde_json::from_slice(&std::fs::read(path)?)
+            .with_context(|| path.display().to_string())?;
+        s.path = path.to_path_buf();
+        s.audio = path.parent().unwrap().join(&s.audio);
+        let b = s.beats_per_bar;
+        ensure!(
+            s.version == 1 && (2..=12).contains(&b),
+            "Unsupported format or meter"
+        );
+        ensure!(
+            !s.beats.is_empty()
+                && s.beats
+                    .iter()
+                    .enumerate()
+                    .all(|(i, v)| v.len() == b
+                        || (i == s.beats.len() - 1 && (1..=b).contains(&v.len()))),
+            "Invalid bar lengths"
+        );
+        s.grid = s.beats.concat();
+        ensure!(
+            s.grid.len() >= 2
+                && s.grid[0] >= 0.
+                && s.grid.windows(2).all(|p| p[1] > p[0])
+                && s.duration > *s.grid.last().unwrap(),
+            "Invalid beat times"
+        );
+        ensure!(
+            s.sections.first().is_some_and(|a| a.0 == 1)
+                && s.sections.windows(2).all(|p| p[0].0 < p[1].0)
+                && s.sections.last().unwrap().0 <= s.beats.len(),
+            "Invalid sections"
+        );
+        ensure!(
+            s.chords.first().is_some_and(|a| (a.0, a.1) == (1, 1))
+                && s.chords
+                    .windows(2)
+                    .all(|p| (p[0].0, p[0].1) < (p[1].0, p[1].1)),
+            "Invalid chord order"
+        );
+        for (bar, k, name) in &s.chords {
+            ensure!(
+                (1..=s.beats.len()).contains(bar) && (1..=s.beats[*bar - 1].len()).contains(k),
+                "Unknown beat"
+            );
+            let shape = s.shapes.get(name).context("Missing chord shape")?;
+            ensure!(
+                shape.len() == 6 && shape.bytes().all(|x| x == b'x' || x.is_ascii_digit()),
+                "Invalid shape {name}"
+            );
+        }
+        for l in &s.lyrics {
+            ensure!(
+                !l.words.is_empty()
+                    && l.times.len() == l.words.len() + 1
+                    && l.times
+                        .windows(2)
+                        .all(|p| p[0] >= 0. && p[0] < p[1] && p[1] <= s.duration),
+                "Invalid lyric {:?}",
+                l.words
+            )
+        }
+        ensure!(
+            s.lyrics.windows(2).all(|p| p[0].times[0] < p[1].times[0])
+                && s.notes
+                    .iter()
+                    .all(|&(a, z, m)| a >= 0. && a < z && z <= s.duration && m <= 127),
+            "Invalid event times"
+        );
+        Ok(s)
+    }
+    pub fn time(&self, beat: f64) -> f64 {
+        let i = (beat.floor() as usize).min(self.grid.len() - 2);
+        self.grid[i] + (beat - i as f64) * (self.grid[i + 1] - self.grid[i])
+    }
+    pub fn beat(&self, t: f64) -> f64 {
+        let i = self
+            .grid
+            .partition_point(|&x| x <= t)
+            .saturating_sub(1)
+            .min(self.grid.len() - 2);
+        i as f64 + (t - self.grid[i]) / (self.grid[i + 1] - self.grid[i])
+    }
+    pub fn bar(&self, n: usize) -> f64 {
+        if n == 0 {
+            0.
+        } else {
+            self.grid
+                .get(n * self.beats_per_bar)
+                .copied()
+                .unwrap_or(self.duration)
+        }
+    }
+    pub fn section(&self, t: f64) -> usize {
+        self.sections
+            .partition_point(|&(b, _)| self.bar(b - 1) <= t)
+            .saturating_sub(1)
+    }
+    pub fn chord(&self, i: usize) -> f64 {
+        let (b, k, _) = self.chords[i];
+        ((b - 1) * self.beats_per_bar + k - 1) as f64
+    }
+    pub fn lead(&self, t: f64) -> f64 {
+        if t == 0. {
+            self.grid[0].min(self.count(0.) / self.beats_per_bar as f64)
+        } else {
+            0.
+        }
+    }
+    pub fn count(&self, at: f64) -> f64 {
+        let k = self.beat(at).round().max(0.);
+        (self.time(k + 1.) - self.time(k)) * self.beats_per_bar as f64
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn transcriptions() {
+        for f in ["songs/honey.json", "songs/weather.json"] {
+            let s = Song::load(Path::new(f)).unwrap();
+            for i in -40..(s.grid.len() as i32 + 1) * 10 {
+                let k = i as f64 / 10.;
+                assert!((s.beat(s.time(k)) - k).abs() < 1e-8);
+            }
+            assert!(s.count(0.) > 2.);
+        }
+    }
+}

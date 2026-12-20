@@ -1,0 +1,64 @@
+# Song Practice
+
+Play guitar and sing along with a local recording. The gold playhead stays fixed while chord changes, melody notes and words approach from the right. The lower line previews the next phrase.
+
+## Run
+
+From the repository root, run `cargo run --locked`. The two JSON songs refer to the original MP3s one directory above the repository. You can edit the audio paths in the JSON if you move the recordings.
+
+This first build targets Linux with Rust 2024 edition, SDL2 and Rubber Band 3 or newer (including linker libraries), FFmpeg with libx264 and AAC, and OpenGL 3.3. The interface uses egui through eframe and Glow. If installed, the player uses Lato Bold from the system TTF directory. Rubber Band is distributed under the GPL or a separate commercial license. See the [library website](https://breakfastquay.com/rubberband/) before distributing builds.
+
+## Practice
+
+Try **Refrain 3** in Honey I Sure Miss You. Choose **Loop section**, set speed to **75%**, and press **Space**. You get one bar of clicks before playing. The loop repeats directly. To practice only the last line, set the range to bars 83–86.
+
+| Control | Action |
+| --- | --- |
+| Space | Play or pause. Disable Count-in for immediate starts. |
+| Left / Right | Previous or next bar |
+| Up / Down | Change speed by five percentage points, 40–125% |
+| Home | Return to the start |
+| L | Toggle looping of the inclusive bar range |
+| F | Toggle fullscreen |
+| Progress strip | Click or drag to seek. Marks show section boundaries. |
+| Scrolling grid | Click to jump to a beat. Seeking outside the loop releases it. |
+| Bars | Drag each number or click to type |
+| Zoom | Change horizontal beat spacing |
+| Export MP4 | Save the full arrangement at normal speed with count-in and chapters under `exports/` |
+
+When you start a song, FFmpeg decodes it to stereo PCM on a worker thread. One decoded track stays in memory. Speed changes restart processing from the playback position and can produce a short interruption. The clock follows frames consumed from SDL's queue. Output-device and Bluetooth latency can still affect perceived sync.
+
+## Song format v1
+
+Copy [honey.json](songs/honey.json) or [weather.json](songs/weather.json) into another file in `songs/`, edit it, then restart. Each file describes one arrangement. Times are seconds from the original audio start, excluding the generated count-in. Bar and beat numbers start at one.
+
+| Field | Meaning |
+| --- | --- |
+| version | 1 |
+| title, artist, key | Display names and major key root |
+| audio | Path relative to the JSON file |
+| duration | Recording length in seconds |
+| beats_per_bar | Quarter notes per bar, constant for the song |
+| beats | One array of beat start times per bar. Only the last may be partial. The player interpolates between beats. |
+| sections | Ordered pairs of first bar and section label, beginning at bar 1 |
+| chords | Ordered triples of bar, beat and symbol, starting at bar 1 beat 1. Each lasts until the next change. |
+| shapes | Chord symbol to six characters, low E through high E. Use x for muted, 0 for open, 1–9 for frets. |
+| lyrics | Each line has a words array and a times array with one start per word plus the final release time. |
+| notes | Triples of note start, release and MIDI pitch. Middle C is 60. Multiple notes can belong to a word. |
+
+Edit the times of a word and its associated notes separately when correcting an entrance. For example, a consonant may precede the sung pitch. The included pitch guides are approximate.
+
+## Rendering and tests
+
+The player and video exporter call the same drawing code. The CLI refuses to overwrite a file. A final optional number limits the video length in seconds including the count-in. For a snapshot it selects the position in the source recording.
+
+```sh
+cargo run --locked -- --export songs/honey.json honey.mp4
+cargo run --locked -- --export songs/weather.json sample.mp4 15
+cargo run --locked -- --snapshot songs/honey.json player.png 190.5
+
+cargo test --locked
+SDL_AUDIODRIVER=dummy cargo test --locked -- --include-ignored
+```
+
+The second test command also exercises both recordings, the audio queue, count-in, rate changes, looping and end of track. For headless rendering on Linux with Mesa, set `SDL_VIDEODRIVER=offscreen` before the export or snapshot command.

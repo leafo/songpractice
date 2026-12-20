@@ -1,0 +1,227 @@
+use crate::{
+    App,
+    audio::{self, Clock},
+    song::Song,
+    view,
+};
+use anyhow::{Result, anyhow, ensure};
+use eframe::{
+    egui::*,
+    egui_glow,
+    glow::{self, HasContext},
+};
+use std::{
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+    sync::Arc,
+};
+const WIDTH: u32 = 1280;
+const FPS: u32 = 30;
+
+fn chapters(song: &Song, duration: f64, mut writer: impl Write) -> Result<()> {
+    writeln!(writer, ";FFMETADATA1")?;
+    let count = song.count(0.);
+    let mut markers = vec![(0., "Count-in")];
+    markers.extend(
+        song.sections
+            .iter()
+            .map(|(bar, name)| (count + song.bar(*bar - 1), name.as_str()))
+            .filter(|(t, _)| *t < duration),
+    );
+    markers.push((duration, ""));
+    for pair in markers.windows(2) {
+        let (start, title) = pair[0];
+        let title = title
+            .replace(['\r', '\n'], " ")
+            .replace('\\', "\\\\")
+            .replace('=', "\\=")
+            .replace(';', "\\;")
+            .replace('#', "\\#");
+        writeln!(
+            writer,
+            "[CHAPTER]\nTIMEBASE=1/1000\nSTART={}\nEND={}\ntitle={}",
+            (start * 1000.).round(),
+            (pair[1].0 * 1000.).round(),
+            title
+        )?;
+    }
+    Ok(())
+}
+
+struct Temp(std::path::PathBuf);
+impl Temp {
+    fn create(ext: &str) -> Result<(Self, std::fs::File)> {
+        let path = std::env::temp_dir().join(format!("songpractice-{}.{ext}", std::process::id()));
+        let file = std::fs::File::create_new(&path)?;
+        Ok((Self(path), file))
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub fn render(song: Arc<Song>, dest: &Path, limit: Option<f64>, preview: bool) -> Result<()> {
+    ensure!(!dest.exists(), "File already exists: {}", dest.display());
+    let height = if preview { 850 } else { 720 };
+    let sdl = sdl2::init().map_err(|e| anyhow!(e))?;
+    let video = sdl.video().map_err(|e| anyhow!(e))?;
+    let attr = video.gl_attr();
+    attr.set_context_profile(sdl2::video::GLProfile::Core);
+    attr.set_context_version(3, 3);
+    let window = video
+        .window("Song Practice export", WIDTH, height)
+        .opengl()
+        .hidden()
+        .build()?;
+    let _gl_context = window.gl_create_context().map_err(|e| anyhow!(e))?;
+    // SDL owns the current context for the lifetime of the painter.
+    let gl = Arc::new(unsafe {
+        glow::Context::from_loader_function(|s| video.gl_get_proc_address(s).cast())
+    });
+    let mut painter = egui_glow::Painter::new(gl.clone(), "", None, false)?;
+    let ctx = Context::default();
+    view::setup(&ctx);
+    let count = song.count(0.);
+    let duration = (song.duration + count).min(limit.unwrap_or(f64::INFINITY));
+    ensure!(preview || duration > 0., "Duration must be positive");
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args([
+        "-n",
+        "-loglevel",
+        "error",
+        "-f",
+        "rawvideo",
+        "-s",
+        &format!("{WIDTH}x{height}"),
+        "-r",
+        &FPS.to_string(),
+        "-pix_fmt",
+        "rgba",
+        "-i",
+        "pipe:0",
+    ]);
+    // Supply the same click PCM that the player queues, followed by the original recording.
+    let (temp, metadata);
+    if preview {
+        cmd.args(["-frames:v", "1"]);
+    } else {
+        let pcm = audio::clicks(&song, 0., 1.);
+        let mut f;
+        (temp, f) = Temp::create("raw")?;
+        let meta;
+        (metadata, meta) = Temp::create("ffmeta")?;
+        chapters(&song, duration, meta)?;
+        f.write_all(&pcm.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>())?;
+        cmd.args(["-f", "f32le", "-ar", "44100", "-ac", "2", "-i"])
+            .arg(&temp.0)
+            .arg("-i")
+            .arg(&song.audio)
+            .args(["-f", "ffmetadata", "-i"])
+            .arg(&metadata.0)
+            .args([
+                "-map_chapters",
+                "3",
+                "-metadata",
+                &format!("title={}", song.title),
+                "-metadata",
+                &format!("artist={}", song.artist),
+            ])
+            .args([
+                "-filter_complex",
+                "[1:a][2:a]concat=n=2:v=0:a=1[a]",
+                "-map",
+                "0:v",
+                "-map",
+                "[a]",
+                "-t",
+                &duration.to_string(),
+                "-pix_fmt",
+                "yuv420p",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "16",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "256k",
+                "-movflags",
+                "+faststart",
+            ]);
+    }
+    let mut invoke = || -> Result<()> {
+        let mut child = cmd
+            .args(["-vf", "vflip"])
+            .arg(dest)
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let mut pipe = child.stdin.take().unwrap();
+        let mut pixels = vec![0; (WIDTH * height * 4) as usize];
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(WIDTH as f32, height as f32));
+        let mut app = preview.then(|| App::new(vec![song.clone()]));
+        let frames = if preview {
+            1
+        } else {
+            (duration * FPS as f64).ceil() as usize
+        };
+        for i in 0..frames {
+            let t = i as f64 / FPS as f64 - count;
+            let clock = Clock {
+                t: t.max(0.),
+                remaining: (-t).max(0.),
+                done: false,
+            };
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(rect),
+                    ..Default::default()
+                },
+                |ui| {
+                    if let Some(a) = app.as_mut() {
+                        a.clock.t = limit.unwrap_or(0.).min(song.duration);
+                        a.panel(ui)
+                    } else {
+                        view::draw(ui.painter(), rect, &song, clock, 1.)
+                    }
+                },
+            );
+            let shapes = ctx.tessellate(output.shapes, 1.);
+            painter.paint_and_update_textures(
+                [WIDTH, height],
+                1.,
+                &shapes,
+                &mut output.textures_delta,
+            );
+            // RGBA rows require exactly width * 4 bytes, with no packing padding.
+            unsafe {
+                gl.read_pixels(
+                    0,
+                    0,
+                    WIDTH as i32,
+                    height as i32,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelPackData::Slice(Some(&mut pixels)),
+                )
+            };
+            if pipe.write_all(&pixels).is_err() {
+                break;
+            }
+        }
+        drop(pipe);
+        ensure!(
+            child.wait()?.success(),
+            "FFmpeg failed to encode the output"
+        );
+        Ok(())
+    };
+    let result = invoke();
+    painter.destroy();
+
+    result
+}
