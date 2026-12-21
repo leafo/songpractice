@@ -219,7 +219,8 @@ impl App {
         self.message.clear();
         Ok(())
     }
-    fn controls(&mut self, ui: &mut Ui) {
+    fn controls(&mut self, ui: &mut Ui) -> usize {
+        let mut selected = self.index;
         let s = self.songs[self.index].clone();
         let active = s.section(self.clock.t);
         let bar = (s.beat(self.clock.t).max(0.) as usize / s.beats_per_bar + 1)
@@ -260,40 +261,38 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("SONG PRACTICE").color(MINT).size(16.));
             ui.separator();
-            let mut idx = self.index;
-            ComboBox::from_id_salt("songs")
-                .width(220.)
-                .selected_text(&s.title)
-                .show_ui(ui, |ui| {
-                    for (i, s) in self.songs.iter().enumerate() {
-                        ui.selectable_value(&mut idx, i, &s.title);
-                    }
-                });
-            if idx != self.index {
-                self.pause();
-                self.index = idx;
-                self.clock = Clock::default();
-                self.repeat = false;
-                self.a = 1;
-                self.b = self.songs[idx].sections.get(1).map_or(1, |x| x.0 - 1);
-                self.error.clear();
-                return;
-            }
-            ui.label(RichText::new(&s.artist).color(GREY));
-            ui.separator();
-            ComboBox::from_id_salt("sections")
-                .width(122.)
-                .selected_text(&s.sections[active].1)
-                .show_ui(ui, |ui| {
-                    for (i, (b, name)) in s.sections.iter().enumerate() {
-                        if ui
-                            .selectable_label(i == active, format!("{b:02}    {name}"))
-                            .clicked()
-                        {
-                            self.seek(s.bar(b - 1));
+            ui.allocate_ui(vec2(220., 32.), |ui| {
+                ComboBox::from_id_salt("songs")
+                    .width(220.)
+                    .truncate()
+                    .selected_text(&s.title)
+                    .show_ui(ui, |ui| {
+                        for (i, s) in self.songs.iter().enumerate() {
+                            ui.selectable_value(&mut selected, i, &s.title);
                         }
-                    }
-                });
+                    });
+            });
+            ui.add_sized(
+                [122., 32.],
+                Label::new(RichText::new(&s.artist).color(GREY)).truncate(),
+            );
+            ui.separator();
+            ui.allocate_ui(vec2(122., 32.), |ui| {
+                ComboBox::from_id_salt("sections")
+                    .width(122.)
+                    .truncate()
+                    .selected_text(&s.sections[active].1)
+                    .show_ui(ui, |ui| {
+                        for (i, (b, name)) in s.sections.iter().enumerate() {
+                            if ui
+                                .selectable_label(i == active, format!("{b:02}    {name}"))
+                                .clicked()
+                            {
+                                self.seek(s.bar(b - 1));
+                            }
+                        }
+                    });
+            });
             if ui.button("Loop section").clicked() {
                 self.a = s.sections[active].0;
                 self.b = s
@@ -328,9 +327,6 @@ impl App {
                 }
             });
         });
-        if !Arc::ptr_eq(&s, &self.songs[self.index]) {
-            return;
-        }
         ui.add_space(5.);
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -444,6 +440,7 @@ impl App {
             self.play(false);
             self.resume = false
         }
+        selected
     }
 }
 impl eframe::App for App {
@@ -487,7 +484,7 @@ impl App {
         CentralPanel::default()
             .frame(Frame::new().fill(BG).inner_margin(12))
             .show(ui, |ui| {
-                self.controls(ui);
+                let selected = self.controls(ui);
                 if !self.message.is_empty() {
                     ui.horizontal(|ui| {
                         ui.colored_label(MINT, &self.message);
@@ -513,6 +510,19 @@ impl App {
                         self.zoom,
                     ));
                 }
+
+                // Finish the old song's entire frame before switching the transport and view together.
+                if selected != self.index {
+                    self.pause();
+                    self.index = selected;
+                    self.clock = Clock::default();
+                    self.repeat = false;
+                    self.resume = false;
+                    self.a = 1;
+                    self.b = self.songs[selected].sections.get(1).map_or(1, |x| x.0 - 1);
+                    self.error.clear();
+                    ui.ctx().request_repaint();
+                }
             });
     }
 }
@@ -520,6 +530,70 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn song_picker_keeps_controls_in_place() {
+        let mut songs: Vec<_> = ["songs/honey.json", "songs/weather.json"]
+            .map(|path| Arc::new(Song::load(path.as_ref()).unwrap()))
+            .into();
+        Arc::get_mut(&mut songs[1]).unwrap().artist = "Longer Artist Name".into();
+        Arc::get_mut(&mut songs[1]).unwrap().sections[0].1 = "Verse 1 · full band".into();
+        let mut app = App::new(songs);
+        let ctx = Context::default();
+        view::setup(&ctx);
+        let mut frame = |events: Vec<Event>| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 850.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.panel(ui),
+            );
+            output.textures_delta.clear();
+            let mut labels = std::collections::HashMap::new();
+            for item in output.shapes {
+                if let Shape::Text(text) = item.shape {
+                    labels
+                        .entry(text.galley.text().to_owned())
+                        .or_insert(text.pos + text.galley.size() * 0.5);
+                }
+            }
+            labels
+        };
+        let initial = frame(vec![]);
+        let pointer = |pos, pressed| {
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]
+        };
+        let picker = initial["Honey I Sure Miss You"];
+        frame(pointer(picker, true));
+        frame(pointer(picker, false));
+        let popup = frame(vec![]);
+        let choice = popup["The Weather"];
+        frame(pointer(choice, true));
+        let changing = frame(pointer(choice, false));
+        let after = frame(vec![]);
+        assert_eq!(app.index, 1);
+        for label in ["Restart", "Loop section", "BAR"] {
+            assert_eq!(
+                changing.get(label),
+                Some(&initial[label]),
+                "{label} during switch"
+            );
+            assert_eq!(
+                after.get(label),
+                Some(&initial[label]),
+                "{label} after switch"
+            );
+        }
+    }
     #[test]
     fn keyboard_and_seek() {
         let mut app = App::new(library().unwrap());
