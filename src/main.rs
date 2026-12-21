@@ -498,7 +498,14 @@ impl App {
                 }
                 let (r, res) = ui.allocate_exact_size(ui.available_size(), Sense::click());
                 let s = &self.songs[self.index];
-                view::draw(ui.painter(), r, s, self.clock, self.zoom);
+                view::draw(
+                    ui.painter(),
+                    r,
+                    s,
+                    self.clock,
+                    self.zoom,
+                    view::CountInMotion::Stationary,
+                );
                 if res.clicked()
                     && let Some(pt) = res.interact_pointer_pos()
                     && (0.22..0.78).contains(&((pt.y - r.top()) / r.height()))

@@ -186,7 +186,14 @@ pub fn render(song: Arc<Song>, dest: &Path, limit: Option<f64>, preview: bool) -
                         a.clock.t = limit.unwrap_or(0.).min(song.duration);
                         a.panel(ui)
                     } else {
-                        view::draw(ui.painter(), rect, &song, clock, 1.)
+                        view::draw(
+                            ui.painter(),
+                            rect,
+                            &song,
+                            clock,
+                            1.,
+                            view::CountInMotion::Scrolling,
+                        )
                     }
                 },
             );

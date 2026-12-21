@@ -154,7 +154,21 @@ fn lyric_display(lines: &[Line], t: f64) -> (usize, bool) {
     (idx, show)
 }
 
-pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32) {
+pub enum CountInMotion {
+    Stationary,
+    Scrolling,
+}
+
+impl CountInMotion {
+    fn timeline_time(&self, clock: Clock) -> f64 {
+        match self {
+            Self::Stationary => clock.t,
+            Self::Scrolling => clock.t - clock.remaining,
+        }
+    }
+}
+
+pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, motion: CountInMotion) {
     let (x, y) = (r.width() / 1280., r.height() / 720.);
     let cv = Canvas {
         p: p.with_clip_rect(r),
@@ -168,7 +182,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32) {
     let left = Align2::LEFT_CENTER;
     let t = clock.t;
     let counting = clock.remaining > 0.;
-    let q = s.beat(t - clock.remaining);
+    let q = s.beat(motion.timeline_time(clock));
     let px = 76. * zoom;
     let pos = |k: f64| HEAD + (k - q) as f32 * px;
     let at = |a: f64| pos(s.beat(a));
@@ -452,6 +466,23 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn count_in_holds_the_selected_position_only_in_the_player() {
+        let song = Song::load("songs/honey.json".as_ref()).unwrap();
+        for t in [0., song.bar(82), 190.55] {
+            let count = song.count(t);
+            for remaining in [count, count / 2., 0.01, 0.] {
+                let clock = Clock {
+                    t,
+                    remaining,
+                    done: false,
+                };
+                assert_eq!(CountInMotion::Stationary.timeline_time(clock), t);
+                assert_eq!(CountInMotion::Scrolling.timeline_time(clock), t - remaining);
+            }
+        }
+    }
 
     #[test]
     fn short_rests_keep_the_next_lyric_visible() {
