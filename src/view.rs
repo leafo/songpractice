@@ -1,4 +1,7 @@
-use crate::{audio::Clock, song::Song};
+use crate::{
+    audio::Clock,
+    song::{Line, Song},
+};
 use eframe::egui::{self, *};
 pub const BG: Color32 = Color32::from_rgb(16, 25, 37);
 pub const MINT: Color32 = Color32::from_rgb(112, 226, 199);
@@ -138,6 +141,19 @@ pub fn time_at(s: &Song, t: f64, fraction: f32, zoom: f32) -> f64 {
     s.time(s.beat(t) + ((fraction * 1280. - HEAD) / (76. * zoom)) as f64)
         .clamp(0., s.duration)
 }
+// A line already visible in the preview should move up without disappearing.
+fn preview_next(current: &Line, next: &Line) -> bool {
+    next.times[0] - current.times.last().unwrap() < 8.0
+}
+
+fn lyric_display(lines: &[Line], t: f64) -> (usize, bool) {
+    let idx = lines.partition_point(|line| *line.times.last().unwrap() <= t);
+    let show = lines.get(idx).is_some_and(|line| {
+        line.times[0] - t < 4.5 || (idx > 0 && preview_next(&lines[idx - 1], line))
+    });
+    (idx, show)
+}
+
 pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32) {
     let (x, y) = (r.width() / 1280., r.height() / 720.);
     let cv = Canvas {
@@ -387,8 +403,9 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32) {
         );
         return;
     }
-    let idx = s.lyrics.partition_point(|l| *l.times.last().unwrap() < t);
-    if let Some(l) = s.lyrics.get(idx).filter(|l| l.times[0] - t < 4.5) {
+    let (idx, show_line) = lyric_display(&s.lyrics, t);
+    if show_line {
+        let l = &s.lyrics[idx];
         let mut job = egui::text::LayoutJob::default();
         for (i, w) in l.words.iter().enumerate() {
             let col = if t < l.times[i] {
@@ -406,11 +423,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32) {
         }
         let g = v.p.layout_job(job);
         v.p.galley(v.pt(640., 617.) - g.size() * 0.5, g, WHITE);
-        if let Some(next) = s
-            .lyrics
-            .get(idx + 1)
-            .filter(|n| n.times[0] - l.times.last().unwrap() < 8.)
-        {
+        if let Some(next) = s.lyrics.get(idx + 1).filter(|n| preview_next(l, n)) {
             v.txt(640., 682., mid, &next.words.join(" "), 25., GREY)
         }
     } else {
@@ -433,5 +446,41 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32) {
         if let Some(next) = s.lyrics.get(idx) {
             v.txt(640., 676., mid, &next.words.join(" "), 25., GREY)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_rests_keep_the_next_lyric_visible() {
+        let song = Song::load("songs/honey.json".as_ref()).unwrap();
+        let mut checked = 0;
+        for (i, line) in song.lyrics.iter().enumerate() {
+            if line.words.last().unwrap() == "much" {
+                let end = *line.times.last().unwrap();
+                let next = &song.lyrics[i + 1];
+                assert!(preview_next(line, next));
+                assert_eq!(lyric_display(&song.lyrics, end - 0.01), (i, true));
+                for t in [end, end + 0.1, next.times[0] - 0.01, next.times[0]] {
+                    assert_eq!(lyric_display(&song.lyrics, t), (i + 1, true));
+                }
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 5);
+    }
+
+    #[test]
+    fn solo_shows_section_until_vocal_lead_in() {
+        let song = Song::load("songs/weather.json".as_ref()).unwrap();
+        let (i, show) = lyric_display(&song.lyrics, 90.);
+        assert!(!show);
+        assert_eq!(lyric_display(&song.lyrics, 100.), (i, true));
+        assert_eq!(
+            lyric_display(&song.lyrics, song.duration),
+            (song.lyrics.len(), false)
+        );
     }
 }
