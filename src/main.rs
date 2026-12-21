@@ -143,17 +143,16 @@ impl App {
             message: String::new(),
         }
     }
+    fn playback_loop(&self, start: f64) -> Option<(f64, f64)> {
+        let s = &self.songs[self.index];
+        // The first pass may include a lead-in. Past the loop, play through to the end.
+        (self.repeat && start < s.bar(self.b)).then(|| (s.bar(self.a - 1), s.bar(self.b)))
+    }
     fn play(&mut self, count: bool) {
         let s = self.songs[self.index].clone();
-        let range = self.repeat.then(|| (s.bar(self.a - 1), s.bar(self.b)));
         let mut start = self.clock.t;
         if start >= s.duration - 0.001 {
             start = 0.;
-        }
-        if let Some((a, b)) = range
-            && !(a..b).contains(&start)
-        {
-            start = a;
         }
         self.clock = Clock {
             t: start,
@@ -167,7 +166,7 @@ impl App {
             start,
             count,
             speed: self.speed as f64 / 100.,
-            repeat: range,
+            repeat: self.playback_loop(start),
         }));
     }
     fn pause(&mut self) {
@@ -188,9 +187,6 @@ impl App {
     fn seek(&mut self, t: f64) {
         let s = &self.songs[self.index];
         self.clock.t = t.clamp(0., s.duration);
-        if self.repeat && !(s.bar(self.a - 1)..s.bar(self.b)).contains(&t) {
-            self.repeat = false
-        }
         if self.playing {
             self.play(false)
         }
@@ -702,9 +698,31 @@ mod tests {
         assert!(app.repeat);
         assert_eq!(app.clock.t, 0.);
         app.seek(19.);
+        assert!(app.repeat);
+        key(&mut app, Key::L);
         assert!(!app.repeat);
         let s = &app.songs[0];
         assert!((view::time_at(s, 19., 360. / 1280., 1.) - 19.).abs() < 1e-6);
+    }
+    #[test]
+    fn seeking_preserves_loop_and_only_repeats_if_end_is_ahead() {
+        let mut app = App::new(library().unwrap());
+        app.audio = Audio::disconnected();
+        app.a = 3;
+        app.b = 6;
+        app.toggle_loop();
+        let s = app.songs[0].clone();
+        let range = Some((s.bar(2), s.bar(6)));
+        app.seek(s.bar(1));
+        app.play(false);
+        for (bar, expected) in [(1, range), (6, None), (7, None), (4, range), (0, range)] {
+            if bar != 1 {
+                app.seek(s.bar(bar));
+            }
+            assert!(app.repeat);
+            assert_eq!(app.clock.t, s.bar(bar));
+            assert_eq!(app.playback_loop(app.clock.t), expected);
+        }
     }
     #[test]
     fn ctrl_space_restarts_active_loop() {
@@ -718,7 +736,7 @@ mod tests {
         let start = app.songs[0].bar(2);
         for count in [true, false] {
             app.count = count;
-            app.clock.t = app.songs[0].bar(4);
+            app.seek(app.songs[0].bar(7));
             let input = RawInput {
                 events: vec![Event::Key {
                     key: Key::Space,

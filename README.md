@@ -12,6 +12,8 @@ This first build targets Linux with Rust 2024 edition, SDL2 and Rubber Band 3 or
 
 Try **Refrain 3** in Honey I Sure Miss You. Choose **Loop section**, set speed to **75%**, and press **Space**. You get one bar of clicks before playing. The loop repeats directly. To practice only the last line, set the range to bars 83–86.
 
+Start before the loop to hear the lead-in once, then repeat just the selected bars. Start after the loop to play through to the end of the song. Ctrl+Space takes you back to the loop from either side.
+
 | Control | Action |
 | --- | --- |
 | Space | Play or pause. Disable Count-in for immediate starts. |
@@ -19,10 +21,10 @@ Try **Refrain 3** in Honey I Sure Miss You. Choose **Loop section**, set speed t
 | Up / Down | Change speed by five percentage points, 40–125% |
 | Home | Return to the start |
 | Ctrl+Space or Ctrl+click Play/Pause | Play from the start of the active loop, honoring Count-in. |
-| L | Toggle looping of the inclusive bar range |
+| L | Toggle looping of the inclusive bar range. Seeking keeps the loop enabled. |
 | F | Toggle fullscreen |
 | Progress strip | Click or drag to seek. Marks show section boundaries. |
-| Scrolling grid | Click to jump, or drag left to move forward and right to rewind. Playback pauses during a drag and resumes on release if it was playing. Seeking outside the loop releases it. |
+| Scrolling grid | Click to jump, or drag left to move forward and right to rewind. Playback pauses during a drag and resumes on release if it was playing. |
 | Bars | Drag each number or click to type |
 | Zoom | Change horizontal beat spacing |
 | Export MP4 | Save the full arrangement at normal speed with count-in and chapters under `exports/` |

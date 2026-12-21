@@ -372,13 +372,17 @@ mod tests {
             audio.send(Some(p.clone()));
             wait(&audio, &|c| c.remaining > 0.);
             wait(&audio, &|c| c.t > 0.1);
-            p.start = 16.;
+            p.start = 15.6;
             p.count = false;
             p.repeat = Some((16., 16.6));
             p.speed = 0.75;
             audio.send(Some(p.clone()));
+            wait(&audio, &|c| c.t < 16.);
             wait(&audio, &|c| c.t > 16.4);
-            wait(&audio, &|c| (16.0..16.14).contains(&c.t));
+            wait(&audio, &|c| {
+                assert!(c.t >= 16., "loop repeated the lead-in");
+                c.t < 16.14
+            });
             audio.send(None);
             p.repeat = None;
             p.speed = 0.5;
