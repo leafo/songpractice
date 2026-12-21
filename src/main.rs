@@ -175,8 +175,11 @@ impl App {
         self.clock.remaining = 0.;
         self.audio.send(None);
     }
-    fn toggle(&mut self) {
-        if self.playing {
+    fn play_pause(&mut self, ctrl: bool) {
+        if ctrl && self.repeat {
+            self.clock.t = self.songs[self.index].bar(self.a - 1);
+            self.play(self.count)
+        } else if self.playing {
             self.pause()
         } else {
             self.play(self.count)
@@ -269,8 +272,12 @@ impl App {
             !ui.ctx().egui_wants_keyboard_input()
                 && ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, k))
         };
-        if key(Key::Space) {
-            self.toggle()
+        if !ui.ctx().egui_wants_keyboard_input()
+            && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Space))
+        {
+            self.play_pause(true)
+        } else if key(Key::Space) {
+            self.play_pause(false)
         }
         if key(Key::L) {
             self.toggle_loop()
@@ -378,10 +385,14 @@ impl App {
                     .min_size(vec2(84., 34.))
                     .fill(MINT),
                 )
-                .on_hover_text("Space")
+                .on_hover_text(if self.repeat {
+                    "Space to play or pause\nCtrl+Space or Ctrl+click to play from the loop start"
+                } else {
+                    "Space to play or pause"
+                })
                 .clicked()
             {
-                self.toggle()
+                self.play_pause(ui.input(|i| i.modifiers.ctrl))
             }
             if ui.button("Restart").on_hover_text("Home").clicked() {
                 self.seek(0.)
@@ -694,6 +705,36 @@ mod tests {
         assert!(!app.repeat);
         let s = &app.songs[0];
         assert!((view::time_at(s, 19., 360. / 1280., 1.) - 19.).abs() < 1e-6);
+    }
+    #[test]
+    fn ctrl_space_restarts_active_loop() {
+        let mut app = App::new(library().unwrap());
+        let ctx = Context::default();
+        view::setup(&ctx);
+        app.audio = Audio::disconnected();
+        app.a = 3;
+        app.b = 6;
+        app.repeat = true;
+        let start = app.songs[0].bar(2);
+        for count in [true, false] {
+            app.count = count;
+            app.clock.t = app.songs[0].bar(4);
+            let input = RawInput {
+                events: vec![Event::Key {
+                    key: Key::Space,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::CTRL,
+                }],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| app.panel(ui)).textures_delta.clear();
+            assert!(app.playing && app.repeat);
+            assert_eq!(app.clock.t, start);
+            assert_eq!(app.clock.remaining > 0., count);
+        }
+        app.pause();
     }
     #[test]
     fn refrain_cues() {

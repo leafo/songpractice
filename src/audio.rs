@@ -150,6 +150,15 @@ pub struct Audio {
     id: u64,
 }
 impl Audio {
+    #[cfg(test)]
+    pub fn disconnected() -> Self {
+        Self {
+            tx: mpsc::channel().0,
+            rx: mpsc::channel().1,
+            id: 0,
+        }
+    }
+
     pub fn new() -> Self {
         let (tx, cmd) = mpsc::channel();
         let (status, rx) = mpsc::channel();

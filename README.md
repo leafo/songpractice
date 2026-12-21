@@ -18,6 +18,7 @@ Try **Refrain 3** in Honey I Sure Miss You. Choose **Loop section**, set speed t
 | Left / Right | Previous or next bar |
 | Up / Down | Change speed by five percentage points, 40–125% |
 | Home | Return to the start |
+| Ctrl+Space or Ctrl+click Play/Pause | Play from the start of the active loop, honoring Count-in. |
 | L | Toggle looping of the inclusive bar range |
 | F | Toggle fullscreen |
 | Progress strip | Click or drag to seek. Marks show section boundaries. |
