@@ -109,6 +109,7 @@ struct App {
     audio: Audio,
     clock: Clock,
     playing: bool,
+    show_shortcuts: bool,
     count: bool,
     speed: u32,
     zoom: f32,
@@ -130,6 +131,7 @@ impl App {
             audio: Audio::new(),
             clock: Clock::default(),
             playing: false,
+            show_shortcuts: false,
             count: true,
             speed: 100,
             zoom: 1.,
@@ -257,20 +259,9 @@ impl App {
             }
         }
     }
-    fn controls(&mut self, ui: &mut Ui) -> usize {
-        let mut selected = self.index;
-        let s = self.songs[self.index].clone();
-        let active = s.section(self.clock.t);
-        let bar = (s.beat(self.clock.t).max(0.) as usize / s.beats_per_bar + 1)
-            .min(s.grid.len().div_ceil(s.beats_per_bar));
-        let old_speed = self.speed;
-        let key = |k| {
-            !ui.ctx().egui_wants_keyboard_input()
-                && ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, k))
-        };
-        if !ui.ctx().egui_wants_keyboard_input()
-            && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Space))
-        {
+    fn handle_shortcuts(&mut self, ui: &Ui, s: &Song, bar: usize) {
+        let key = |k| ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, k));
+        if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Space)) {
             self.play_pause(true)
         } else if key(Key::Space) {
             self.play_pause(false)
@@ -298,10 +289,22 @@ impl App {
                 !ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false)),
             ))
         }
+    }
+    fn controls(&mut self, ui: &mut Ui) -> usize {
+        let mut selected = self.index;
+        let s = self.songs[self.index].clone();
+        let active = s.section(self.clock.t);
+        let bar = (s.beat(self.clock.t).max(0.) as usize / s.beats_per_bar + 1)
+            .min(s.grid.len().div_ceil(s.beats_per_bar));
+        let old_speed = self.speed;
+        if !self.show_shortcuts && !ui.ctx().egui_wants_keyboard_input() {
+            self.handle_shortcuts(ui, &s, bar);
+        }
         ui.spacing_mut().interact_size.y = 32.;
         ui.spacing_mut().button_padding = vec2(11., 6.);
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("SONG PRACTICE").color(MINT).size(16.));
+            ui.label(RichText::new("SONG PRACTICE").color(MINT).size(16.))
+                .on_hover_text("F1 for keyboard shortcuts");
             ui.separator();
             ui.allocate_ui(vec2(220., 32.), |ui| {
                 ComboBox::from_id_salt("songs")
@@ -515,6 +518,21 @@ impl eframe::App for App {
 }
 impl App {
     fn panel(&mut self, ui: &mut Ui) {
+        if ui.input(|i| {
+            i.events.iter().any(|event| {
+                matches!(
+                    event,
+                    Event::Key {
+                        key: Key::F1,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }
+                )
+            })
+        }) {
+            self.show_shortcuts = !self.show_shortcuts;
+        }
         CentralPanel::default()
             .frame(Frame::new().fill(BG).inner_margin(12))
             .show(ui, |ui| {
@@ -563,6 +581,52 @@ impl App {
                     ui.ctx().request_repaint();
                 }
             });
+        if self.show_shortcuts {
+            self.shortcut_modal(ui);
+        }
+    }
+    fn shortcut_modal(&mut self, ui: &Ui) {
+        let modal = Modal::new(Id::new("keyboard_shortcuts"))
+            .frame(Frame::popup(ui.style()).inner_margin(20))
+            .show(ui.ctx(), |ui| {
+                ui.set_width(340.);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Keyboard shortcuts").size(20.).color(WHITE));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Close  Esc").clicked() {
+                            ui.close();
+                        }
+                    });
+                });
+                ui.add_space(10.);
+                Grid::new("shortcut_list")
+                    .spacing([20., 9.])
+                    .show(ui, |ui| {
+                        for (keys, action) in [
+                            ("Space", "Play or pause"),
+                            ("Ctrl + Space", "Play from loop start"),
+                            ("L", "Toggle loop"),
+                            ("←  /  →", "Previous / next bar"),
+                            ("Home", "Return to song start"),
+                            ("↑  /  ↓", "Speed up / slow down by 5%"),
+                            ("F", "Toggle fullscreen"),
+                            ("F1", "Show or hide shortcuts"),
+                        ] {
+                            Frame::new()
+                                .fill(BG)
+                                .corner_radius(5)
+                                .inner_margin(Margin::symmetric(9, 4))
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new(keys).color(MINT).strong());
+                                });
+                            ui.label(RichText::new(action).color(WHITE));
+                            ui.end_row();
+                        }
+                    });
+            });
+        if modal.should_close() {
+            self.show_shortcuts = false;
+        }
     }
 }
 
@@ -670,6 +734,51 @@ mod tests {
                 "{label} after switch"
             );
         }
+    }
+    #[test]
+    fn shortcut_modal_blocks_player_keys_and_closes_with_escape_or_f1() {
+        let mut app = App::new(library().unwrap());
+        app.audio = Audio::disconnected();
+        app.playing = true;
+        let ctx = Context::default();
+        view::setup(&ctx);
+        let press = |app: &mut App, key| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960., 680.))),
+                events: [true, false]
+                    .map(|pressed| Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    })
+                    .into(),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.panel(ui));
+            output.textures_delta.clear();
+            output.shapes
+        };
+        press(&mut app, Key::F1);
+        assert!(app.show_shortcuts);
+        press(&mut app, Key::Space);
+        let shapes = press(&mut app, Key::L);
+        assert!(app.playing && !app.repeat);
+        for label in [
+            "Keyboard shortcuts",
+            "Ctrl + Space",
+            "Show or hide shortcuts",
+        ] {
+            assert!(shapes.iter().any(|shape| matches!(&shape.shape, Shape::Text(t)
+                if t.galley.text() == label && shape.clip_rect.contains_rect(t.visual_bounding_rect()))), "{label}");
+        }
+        press(&mut app, Key::Escape);
+        assert!(!app.show_shortcuts);
+        press(&mut app, Key::F1);
+        assert!(app.show_shortcuts);
+        press(&mut app, Key::F1);
+        assert!(!app.show_shortcuts);
     }
     #[test]
     fn keyboard_and_seek() {

@@ -23,6 +23,7 @@ Start before the loop to hear the lead-in once, then repeat just the selected ba
 | Ctrl+Space or Ctrl+click Play/Pause | Play from the start of the active loop, honoring Count-in. |
 | L | Toggle looping of the inclusive bar range. Seeking keeps the loop enabled. |
 | F | Toggle fullscreen |
+| F1 | Show or hide keyboard shortcuts. Esc also closes the reference. |
 | Progress strip | Click or drag to seek. Marks show section boundaries. |
 | Scrolling grid | Click to jump, or drag left to move forward and right to rewind. Playback pauses during a drag and resumes on release if it was playing. |
 | Bars | Drag each number or click to type |
