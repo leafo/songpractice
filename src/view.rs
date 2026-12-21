@@ -12,6 +12,7 @@ const PANEL: Color32 = Color32::from_rgb(25, 40, 57);
 const GRID: Color32 = Color32::from_rgb(46, 64, 83);
 const BLUE: Color32 = Color32::from_rgb(136, 183, 238);
 const HEAD: f32 = 360.;
+const BEAT_WIDTH: f32 = 76.;
 pub fn setup(ctx: &Context) {
     ctx.all_styles_mut(|s| {
         s.visuals.widgets.inactive.bg_fill = GRID;
@@ -138,9 +139,15 @@ impl Canvas {
     }
 }
 pub fn time_at(s: &Song, t: f64, fraction: f32, zoom: f32) -> f64 {
-    s.time(s.beat(t) + ((fraction * 1280. - HEAD) / (76. * zoom)) as f64)
+    s.time(s.beat(t) + ((fraction * 1280. - HEAD) / (BEAT_WIDTH * zoom)) as f64)
         .clamp(0., s.duration)
 }
+pub fn drag_time(s: &Song, start: f64, dx_fraction: f32, zoom: f32) -> f64 {
+    let beats = dx_fraction * 1280. / (BEAT_WIDTH * zoom);
+    s.time(s.beat(start) - f64::from(beats))
+        .clamp(0., s.duration)
+}
+
 // A line already visible in the preview should move up without disappearing.
 fn preview_next(current: &Line, next: &Line) -> bool {
     next.times[0] - current.times.last().unwrap() < 8.0
@@ -183,7 +190,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, motion: Cou
     let t = clock.t;
     let counting = clock.remaining > 0.;
     let q = s.beat(motion.timeline_time(clock));
-    let px = 76. * zoom;
+    let px = BEAT_WIDTH * zoom;
     let pos = |k: f64| HEAD + (k - q) as f32 * px;
     let at = |a: f64| pos(s.beat(a));
     let b = s.beat(t).floor().max(0.) as usize;

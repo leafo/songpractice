@@ -21,7 +21,7 @@ Try **Refrain 3** in Honey I Sure Miss You. Choose **Loop section**, set speed t
 | L | Toggle looping of the inclusive bar range |
 | F | Toggle fullscreen |
 | Progress strip | Click or drag to seek. Marks show section boundaries. |
-| Scrolling grid | Click to jump to a beat. Seeking outside the loop releases it. |
+| Scrolling grid | Click to jump, or drag left to move forward and right to rewind. Playback pauses during a drag and resumes on release if it was playing. Seeking outside the loop releases it. |
 | Bars | Drag each number or click to type |
 | Zoom | Change horizontal beat spacing |
 | Export MP4 | Save the full arrangement at normal speed with count-in and chapters under `exports/` |

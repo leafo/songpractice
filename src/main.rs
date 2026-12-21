@@ -117,6 +117,7 @@ struct App {
     b: usize,
     error: String,
     resume: bool,
+    grid_drag: Option<(f64, f32)>,
     export: Option<(std::process::Child, PathBuf)>,
     message: String,
 }
@@ -137,6 +138,7 @@ impl App {
             b,
             error: String::new(),
             resume: false,
+            grid_drag: None,
             export: None,
             message: String::new(),
         }
@@ -218,6 +220,43 @@ impl App {
         self.export = Some((child, output));
         self.message.clear();
         Ok(())
+    }
+    // The progress strip seeks absolutely. On the grid the music moves with the pointer.
+    fn scrub(&mut self, res: &Response, grid: bool) {
+        let r = res.rect;
+        if res.drag_started_by(PointerButton::Primary) {
+            self.resume = self.playing;
+            self.pause();
+            if grid {
+                self.grid_drag = res
+                    .ctx
+                    .input(|i| i.pointer.press_origin())
+                    .map(|p| (self.clock.t, p.x));
+            }
+        }
+        if (res.clicked()
+            || res.dragged_by(PointerButton::Primary)
+            || res.drag_stopped_by(PointerButton::Primary))
+            && let Some(pt) = res.interact_pointer_pos()
+        {
+            let s = &self.songs[self.index];
+            let fraction = (pt.x - r.left()) / r.width();
+            if !grid {
+                self.seek(f64::from(fraction) * s.duration);
+            } else if let Some((start, x)) = self.grid_drag {
+                self.seek(view::drag_time(s, start, (pt.x - x) / r.width(), self.zoom));
+            } else if res.clicked() {
+                self.seek(view::time_at(s, self.clock.t, fraction, self.zoom));
+            }
+        }
+        if res.drag_stopped() {
+            self.grid_drag = None;
+            if std::mem::take(&mut self.resume)
+                && self.clock.t < self.songs[self.index].duration - 0.001
+            {
+                self.play(false);
+            }
+        }
     }
     fn controls(&mut self, ui: &mut Ui) -> usize {
         let mut selected = self.index;
@@ -427,19 +466,7 @@ impl App {
             p.line_segment([pos2(u, y - 6.), pos2(u, y + 6.)], Stroke::new(1.2, GREY));
         }
         p.circle_filled(pos2(x(self.clock.t), y), 6., WHITE);
-        if res.drag_started() {
-            self.resume = self.playing;
-            self.pause()
-        }
-        if (res.clicked() || res.dragged())
-            && let Some(pt) = res.interact_pointer_pos()
-        {
-            self.seek(((pt.x - r.left()) / r.width()) as f64 * s.duration)
-        }
-        if res.drag_stopped() && self.resume {
-            self.play(false);
-            self.resume = false
-        }
+        self.scrub(&res, false);
         selected
     }
 }
@@ -496,7 +523,16 @@ impl App {
                 if !self.error.is_empty() {
                     ui.colored_label(GOLD, &self.error);
                 }
-                let (r, res) = ui.allocate_exact_size(ui.available_size(), Sense::click());
+                let (r, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+                let bounds = r.shrink2(vec2(0., r.height() * 0.22));
+                let res = ui
+                    .interact(bounds, ui.id().with("timeline"), Sense::click_and_drag())
+                    .on_hover_and_drag_cursor(if self.grid_drag.is_some() {
+                        CursorIcon::Grabbing
+                    } else {
+                        CursorIcon::Grab
+                    });
+                self.scrub(&res, true);
                 let s = &self.songs[self.index];
                 view::draw(
                     ui.painter(),
@@ -506,22 +542,11 @@ impl App {
                     self.zoom,
                     view::CountInMotion::Stationary,
                 );
-                if res.clicked()
-                    && let Some(pt) = res.interact_pointer_pos()
-                    && (0.22..0.78).contains(&((pt.y - r.top()) / r.height()))
-                {
-                    self.seek(view::time_at(
-                        s,
-                        self.clock.t,
-                        (pt.x - r.left()) / r.width(),
-                        self.zoom,
-                    ));
-                }
-
                 // Finish the old song's entire frame before switching the transport and view together.
                 if selected != self.index {
                     self.pause();
                     self.index = selected;
+                    self.grid_drag = None;
                     self.clock = Clock::default();
                     self.repeat = false;
                     self.resume = false;
@@ -537,6 +562,44 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn grid_drag_follows_the_pointer_and_keeps_click_seek() {
+        let mut app = App::new(library().unwrap());
+        let ctx = Context::default();
+        view::setup(&ctx);
+        let frame = |app: &mut App, x, press: Option<bool>| {
+            let pos = pos2(x, 420.);
+            let mut input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1304., 850.))),
+                events: vec![Event::PointerMoved(pos)],
+                ..Default::default()
+            };
+            if let Some(pressed) = press {
+                input.events.push(Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            ctx.run_ui(input, |ui| app.panel(ui)).textures_delta.clear();
+        };
+        let s = app.songs[0].clone();
+        app.zoom = 1.5;
+        app.seek(s.time(20.));
+        frame(&mut app, 700., None);
+        frame(&mut app, 700., Some(true));
+        frame(&mut app, 586., None);
+        assert!((app.clock.t - s.time(21.)).abs() < 1e-5);
+        frame(&mut app, 814., None);
+        frame(&mut app, 814., Some(false));
+        assert!((app.clock.t - s.time(19.)).abs() < 1e-5);
+        assert!(!app.playing);
+        frame(&mut app, 486., Some(true));
+        frame(&mut app, 486., Some(false));
+        assert!((app.clock.t - s.time(20.)).abs() < 1e-5);
+    }
+
     #[test]
     fn song_picker_keeps_controls_in_place() {
         let mut songs: Vec<_> = ["songs/honey.json", "songs/weather.json"]
