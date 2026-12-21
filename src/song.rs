@@ -135,7 +135,9 @@ impl Song {
     }
     pub fn lead(&self, t: f64) -> f64 {
         if t == 0. {
-            self.grid[0].min(self.count(0.) / self.beats_per_bar as f64)
+            // Whole beats before the downbeat are already in the recording.
+            // Delay clicks only by the fractional beat so the last click fits.
+            self.grid[0].rem_euclid(self.count(0.) / self.beats_per_bar as f64)
         } else {
             0.
         }
@@ -148,6 +150,18 @@ impl Song {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn count_in_with_long_intro() {
+        let mut song = Song::load(Path::new("songs/honey.json")).unwrap();
+        let period = song.time(1.) - song.time(0.);
+        let lead = song.lead(0.);
+        for time in &mut song.grid {
+            *time += 2. * period;
+        }
+        assert!((song.lead(0.) - lead).abs() < 1e-8);
+        assert_eq!(song.lead(song.time(1.)), 0.);
+    }
+
     #[test]
     fn transcriptions() {
         for f in ["songs/honey.json", "songs/weather.json"] {
