@@ -32,8 +32,11 @@ pub struct Song {
 }
 impl Song {
     pub fn load(path: &Path) -> Result<Self> {
-        let mut s: Self = serde_json::from_slice(&std::fs::read(path)?)
-            .with_context(|| path.display().to_string())?;
+        let mut s: Self = serde_json::from_slice(&std::fs::read(path)?)?;
+        ensure!(
+            !s.title.trim().is_empty() && !s.key.trim().is_empty(),
+            "Missing title or key"
+        );
         s.path = path.to_path_buf();
         s.audio = path.parent().unwrap().join(&s.audio);
         let b = s.beats_per_bar;
@@ -94,10 +97,19 @@ impl Song {
             )
         }
         ensure!(
-            s.lyrics.windows(2).all(|p| p[0].times[0] < p[1].times[0])
-                && s.notes
-                    .iter()
-                    .all(|&(a, z, m)| a >= 0. && a < z && z <= s.duration && m <= 127),
+            s.lyrics
+                .windows(2)
+                .all(|p| p[0].times.last().unwrap() <= &p[1].times[0]),
+            "Overlapping or out-of-order lyric lines"
+        );
+        ensure!(
+            s.notes.windows(2).all(|p| p[0].0 <= p[1].0),
+            "Sort notes by start time"
+        );
+        ensure!(
+            s.notes
+                .iter()
+                .all(|&(a, z, m)| a >= 0. && a < z && z <= s.duration && m <= 127),
             "Invalid event times"
         );
         Ok(s)

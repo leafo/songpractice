@@ -10,41 +10,15 @@ use audio::{Audio, Clock, Play};
 use eframe::egui::*;
 use mixer::Mixer;
 use song::Song;
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use toolbar::{MapDrag, SHORTCUTS_MENU, SOUND_MENU, toggle_fullscreen};
 use view::BG;
 
-fn library() -> Result<Vec<Arc<Song>>> {
-    let dir = PathBuf::from(if std::path::Path::new("songs").is_dir() {
-        "."
-    } else {
-        env!("CARGO_MANIFEST_DIR")
-    })
-    .join("songs");
-    let mut paths = std::fs::read_dir(dir)?
-        .map(|e| e.map(|e| e.path()))
-        .collect::<std::io::Result<Vec<_>>>()?;
-    paths.retain(|p| p.extension().is_some_and(|x| x == "json"));
-    paths.sort();
-    ensure!(!paths.is_empty(), "No song files found");
-    paths.iter().map(|p| Song::load(p).map(Arc::new)).collect()
-}
-fn check_song(path: &std::path::Path) -> Result<()> {
+fn check_song(path: &Path) -> Result<()> {
     let song = Song::load(path)?;
-    ensure!(
-        !song.title.trim().is_empty() && !song.key.trim().is_empty(),
-        "Missing title or key"
-    );
-    ensure!(
-        song.lyrics
-            .windows(2)
-            .all(|pair| pair[0].times.last().unwrap() <= &pair[1].times[0]),
-        "Overlapping lyric lines. Check the previous release and the next entrance."
-    );
-    ensure!(
-        song.notes.windows(2).all(|pair| pair[0].0 <= pair[1].0),
-        "Sort notes by start time"
-    );
     let samples = audio::decode(&song.audio).with_context(|| song.audio.display().to_string())?;
     let seconds = samples.len() as f64 / (2 * audio::RATE) as f64;
     ensure!(
@@ -82,13 +56,17 @@ fn main() -> Result<()> {
             "Usage: songpractice [--check SONG.json … | --export SONG.json OUTPUT.mp4 [length] | --snapshot SONG.json OUTPUT.png [position]]"
         );
         return export::render(
-            Arc::new(Song::load(args[2].as_ref())?),
+            Arc::new(Song::load(args[2].as_ref()).with_context(|| args[2].clone())?),
             args[3].as_ref(),
             args.get(4).map(|a| a.parse()).transpose()?,
             args[1] == "--snapshot",
         );
     }
-    let songs = library()?;
+    let mut dir = PathBuf::from("songs");
+    if !dir.is_dir() {
+        dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("songs");
+    }
+    let app = App::from_dir(&dir)?;
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             // Rendered from assets/icon.svg.
@@ -104,7 +82,7 @@ fn main() -> Result<()> {
         options,
         Box::new(move |cc| {
             view::setup(&cc.egui_ctx);
-            Ok(Box::new(App::new(songs)))
+            Ok(Box::new(app))
         }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
@@ -137,6 +115,44 @@ struct App {
     message: String,
 }
 impl App {
+    fn from_dir(dir: &Path) -> Result<Self> {
+        let mut paths = std::fs::read_dir(dir)
+            .with_context(|| dir.display().to_string())?
+            .map(|entry| entry.map(|e| e.path()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        paths.retain(|p| p.extension().is_some_and(|x| x == "json"));
+        paths.sort();
+        ensure!(
+            !paths.is_empty(),
+            "No song files found in {}",
+            dir.display()
+        );
+
+        let mut songs = Vec::new();
+        let mut errors = Vec::new();
+        for path in paths {
+            match Song::load(&path) {
+                Ok(song) => songs.push(Arc::new(song)),
+                Err(err) => errors.push(format!("{}: {err:#}", path.display())),
+            }
+        }
+        ensure!(
+            !songs.is_empty(),
+            "No valid songs found\n{}",
+            errors.join("\n")
+        );
+        let mut app = Self::new(songs);
+        if let Some(first) = errors.first() {
+            eprintln!("Skipped invalid songs\n{}", errors.join("\n"));
+            app.error = format!("Skipped {first}");
+            if errors.len() > 1 {
+                app.error
+                    .push_str(&format!(" (+{} more)", errors.len() - 1));
+            }
+        }
+        Ok(app)
+    }
+
     fn new(songs: Vec<Arc<Song>>) -> Self {
         let b = songs[0].sections.get(1).map_or(1, |e| e.0 - 1);
         Self {
@@ -452,8 +468,43 @@ impl App {
 mod tests {
     use super::*;
     #[test]
+    fn library_skips_bad_charts_and_reports_failures() -> Result<()> {
+        use std::{fs, time::SystemTime};
+        let id = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("songpractice-{id}"));
+        fs::create_dir(&dir)?;
+        fs::write(dir.join("unfinished.json.draft"), "{")?;
+        let error = App::from_dir(&dir).err().unwrap().to_string();
+        assert!(error.contains("No song files"));
+
+        fs::write(dir.join("bad.json"), "{")?;
+        let original = fs::read("songs/honey.json")?;
+        let mut chart: serde_json::Value = serde_json::from_slice(&original)?;
+        chart["title"] = " ".into();
+        fs::write(dir.join("blank.json"), chart.to_string())?;
+        let error = App::from_dir(&dir).err().unwrap().to_string();
+        assert!(error.contains("bad.json") && error.contains("blank.json"));
+        assert!(error.contains("Missing title or key"));
+
+        fs::write(dir.join("valid.json"), original)?;
+        let app = App::from_dir(&dir)?;
+        fs::remove_dir_all(dir)?;
+        assert_eq!(app.songs.len(), 1);
+        assert_eq!(app.songs[0].title, "Honey I Sure Miss You");
+        assert!(app.error.contains("bad.json") && app.error.contains("+1 more"));
+
+        let mut screen = Screen::new(vec2(960., 680.));
+        screen.app = app;
+        screen.click_label("Dismiss");
+        assert!(screen.app.error.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn grid_drag_follows_the_pointer_and_keeps_click_seek() {
-        let mut app = App::new(library().unwrap());
+        let mut app = App::from_dir(Path::new("songs")).unwrap();
         let ctx = Context::default();
         view::setup(&ctx);
         let frame = |app: &mut App, x, press: Option<bool>| {
@@ -582,7 +633,7 @@ mod tests {
     }
     impl Screen {
         fn new(size: Vec2) -> Self {
-            let mut app = App::new(library().unwrap());
+            let mut app = App::from_dir(Path::new("songs")).unwrap();
             app.audio = Audio::disconnected();
             let ctx = Context::default();
             view::setup(&ctx);
@@ -828,7 +879,7 @@ mod tests {
     }
     #[test]
     fn keyboard_and_seek() {
-        let mut app = App::new(library().unwrap());
+        let mut app = App::from_dir(Path::new("songs")).unwrap();
         let ctx = Context::default();
         view::setup(&ctx);
         let key = |app: &mut App, key| {
@@ -878,7 +929,7 @@ mod tests {
     }
     #[test]
     fn seeking_preserves_loop_and_only_repeats_if_end_is_ahead() {
-        let mut app = App::new(library().unwrap());
+        let mut app = App::from_dir(Path::new("songs")).unwrap();
         app.audio = Audio::disconnected();
         app.a = 3;
         app.b = 6;
@@ -898,7 +949,7 @@ mod tests {
     }
     #[test]
     fn ctrl_space_restarts_active_loop() {
-        let mut app = App::new(library().unwrap());
+        let mut app = App::from_dir(Path::new("songs")).unwrap();
         let ctx = Context::default();
         view::setup(&ctx);
         app.audio = Audio::disconnected();
