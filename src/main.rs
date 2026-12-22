@@ -3,6 +3,7 @@ mod export;
 mod mixer;
 mod song;
 mod synth;
+mod toolbar;
 mod view;
 use anyhow::{Context as _, Result, ensure};
 use audio::{Audio, Clock, Play};
@@ -10,7 +11,8 @@ use eframe::egui::*;
 use mixer::Mixer;
 use song::Song;
 use std::{path::PathBuf, sync::Arc};
-use view::{BG, GOLD, GREY, MINT, WHITE};
+use toolbar::{MapDrag, SHORTCUTS_MENU, SOUND_MENU, toggle_fullscreen};
+use view::BG;
 
 fn library() -> Result<Vec<Arc<Song>>> {
     let dir = PathBuf::from(if std::path::Path::new("songs").is_dir() {
@@ -106,14 +108,15 @@ fn main() -> Result<()> {
 fn time(t: f64) -> String {
     format!("{}:{:02}", t as u32 / 60, t as u32 % 60)
 }
+fn export_name(path: &std::path::Path) -> String {
+    format!("exports/{}", path.file_name().unwrap().to_string_lossy())
+}
 struct App {
     songs: Vec<Arc<Song>>,
     index: usize,
     audio: Audio,
     clock: Clock,
     playing: bool,
-    show_shortcuts: bool,
-    show_mixer: bool,
     mix: Mixer,
     speed: u32,
     zoom: f32,
@@ -123,6 +126,7 @@ struct App {
     error: String,
     resume: bool,
     grid_drag: Option<(f64, f32)>,
+    map_drag: Option<MapDrag>,
     export: Option<(std::process::Child, PathBuf)>,
     message: String,
 }
@@ -135,8 +139,6 @@ impl App {
             audio: Audio::new(),
             clock: Clock::default(),
             playing: false,
-            show_shortcuts: false,
-            show_mixer: false,
             mix: Mixer::default(),
             speed: 100,
             zoom: 1.,
@@ -146,6 +148,7 @@ impl App {
             error: String::new(),
             resume: false,
             grid_drag: None,
+            map_drag: None,
             export: None,
             message: String::new(),
         }
@@ -206,6 +209,15 @@ impl App {
         }
         if self.playing {
             self.play(false)
+        }
+    }
+    fn start_loop(&mut self) {
+        self.repeat = false;
+        self.toggle_loop();
+    }
+    fn speed_changed(&mut self) {
+        if self.playing {
+            self.play(self.clock.remaining > 0.)
         }
     }
     fn start_export(&mut self) -> Result<()> {
@@ -294,217 +306,16 @@ impl App {
             self.seek(s.bar(bar))
         }
         if key(Key::ArrowDown) {
-            self.speed = (self.speed - 5).max(40)
+            self.speed = (self.speed - 5).max(40);
+            self.speed_changed()
         }
         if key(Key::ArrowUp) {
-            self.speed = (self.speed + 5).min(125)
+            self.speed = (self.speed + 5).min(125);
+            self.speed_changed()
         }
         if key(Key::F) {
-            ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(
-                !ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false)),
-            ))
+            toggle_fullscreen(ui.ctx())
         }
-    }
-    fn controls(&mut self, ui: &mut Ui) -> usize {
-        let mut selected = self.index;
-        let s = self.songs[self.index].clone();
-        let active = s.section(self.clock.t);
-        let bar = (s.beat(self.clock.t).max(0.) as usize / s.beats_per_bar + 1)
-            .min(s.grid.len().div_ceil(s.beats_per_bar));
-        let old_speed = self.speed;
-        if !self.show_shortcuts && !self.show_mixer && !ui.ctx().egui_wants_keyboard_input() {
-            self.handle_shortcuts(ui, &s, bar);
-        }
-        ui.spacing_mut().interact_size.y = 32.;
-        ui.spacing_mut().button_padding = vec2(11., 6.);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("SONG PRACTICE").color(MINT).size(16.))
-                .on_hover_text("F1 for keyboard shortcuts");
-            ui.separator();
-            ui.allocate_ui(vec2(220., 32.), |ui| {
-                ComboBox::from_id_salt("songs")
-                    .width(220.)
-                    .truncate()
-                    .selected_text(&s.title)
-                    .show_ui(ui, |ui| {
-                        for (i, s) in self.songs.iter().enumerate() {
-                            ui.selectable_value(&mut selected, i, &s.title);
-                        }
-                    });
-            });
-            ui.add_sized(
-                [122., 32.],
-                Label::new(RichText::new(&s.artist).color(GREY)).truncate(),
-            );
-            ui.separator();
-            ui.allocate_ui(vec2(122., 32.), |ui| {
-                ComboBox::from_id_salt("sections")
-                    .width(122.)
-                    .truncate()
-                    .selected_text(&s.sections[active].1)
-                    .show_ui(ui, |ui| {
-                        for (i, (b, name)) in s.sections.iter().enumerate() {
-                            if ui
-                                .selectable_label(i == active, format!("{b:02}    {name}"))
-                                .clicked()
-                            {
-                                self.seek(s.bar(b - 1));
-                            }
-                        }
-                    });
-            });
-            if ui.button("Loop section").clicked() {
-                self.a = s.sections[active].0;
-                self.b = s
-                    .sections
-                    .get(active + 1)
-                    .map_or(s.grid.len().div_ceil(s.beats_per_bar), |x| x.0 - 1);
-                self.repeat = false;
-                self.toggle_loop()
-            }
-            if ui.button("Mixer").on_hover_text("F2").clicked() {
-                self.show_mixer = true;
-            }
-            if ui
-                .checkbox(&mut self.mix.chords_only(), "Chords only")
-                .on_hover_text("C · Isolate synth chords or restore the previous mix")
-                .changed()
-            {
-                self.mix.toggle_chords_only();
-            }
-            if ui
-                .add_enabled(
-                    self.export.is_none(),
-                    Button::new(if self.export.is_some() {
-                        "Exporting…"
-                    } else {
-                        "Export MP4"
-                    }),
-                )
-                .on_hover_text("Full song at original speed with a count-in, saved in exports/")
-                .clicked()
-                && let Err(e) = self.start_export()
-            {
-                self.message = e.to_string()
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("+").clicked() {
-                    self.zoom = (self.zoom + 0.2).min(2.)
-                }
-                ui.label(format!("Zoom {:.0}%", self.zoom * 100.));
-                if ui.button("−").clicked() {
-                    self.zoom = (self.zoom - 0.2).max(0.8)
-                }
-            });
-        });
-        ui.add_space(5.);
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add(
-                    Button::new(
-                        RichText::new(if self.playing { "Pause" } else { "Play" })
-                            .color(BG)
-                            .size(17.),
-                    )
-                    .min_size(vec2(84., 34.))
-                    .fill(MINT),
-                )
-                .on_hover_text(if self.repeat {
-                    "Space to play or pause\nCtrl+Space or Ctrl+click to play from the loop start"
-                } else {
-                    "Space to play or pause"
-                })
-                .clicked()
-            {
-                self.play_pause(ui.input(|i| i.modifiers.ctrl))
-            }
-            if ui.button("Restart").on_hover_text("Home").clicked() {
-                self.seek(0.)
-            }
-            ui.checkbox(&mut self.mix.count.enabled, "Count-in");
-            ui.checkbox(&mut self.mix.metronome.enabled, "Metronome")
-                .on_hover_text("M");
-            ui.separator();
-            if ui.button("−5").clicked() {
-                self.speed = (self.speed - 5).max(40)
-            }
-            ComboBox::from_id_salt("speed")
-                .width(76.)
-                .selected_text(format!("{}%", self.speed))
-                .show_ui(ui, |ui| {
-                    for x in [40, 50, 60, 70, 75, 80, 90, 100, 110, 125] {
-                        ui.selectable_value(&mut self.speed, x, format!("{x}%"));
-                    }
-                });
-            if ui.button("+5").clicked() {
-                self.speed = (self.speed + 5).min(125)
-            }
-            ui.separator();
-            let old = (self.a, self.b);
-            ui.label("Bars");
-            ui.add(DragValue::new(&mut self.a).range(1..=self.b));
-            ui.label("to");
-            ui.add(
-                DragValue::new(&mut self.b).range(self.a..=s.grid.len().div_ceil(s.beats_per_bar)),
-            );
-            if ui
-                .selectable_label(
-                    self.repeat,
-                    if self.repeat { "Loop on" } else { "Loop off" },
-                )
-                .on_hover_text("L")
-                .clicked()
-            {
-                self.toggle_loop()
-            }
-            if old != (self.a, self.b) && self.repeat {
-                self.repeat = false;
-                self.toggle_loop()
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!("{}   /   {}", time(self.clock.t), time(s.duration)))
-                        .color(WHITE)
-                        .size(16.),
-                );
-                ui.label(RichText::new(format!("Bar {bar}")).color(GOLD));
-            });
-        });
-        if old_speed != self.speed && self.playing {
-            self.play(self.clock.remaining > 0.)
-        }
-        let (r, res) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 24.), Sense::click_and_drag());
-        let x = |t: f64| r.left() + r.width() * (t / s.duration) as f32;
-        let p = ui.painter();
-        let y = r.center().y;
-        p.rect_filled(
-            Rect::from_min_max(pos2(r.left(), y - 3.), pos2(r.right(), y + 3.)),
-            3.,
-            Color32::from_gray(65),
-        );
-        p.rect_filled(
-            Rect::from_min_max(pos2(r.left(), y - 3.), pos2(x(self.clock.t), y + 3.)),
-            3.,
-            MINT,
-        );
-        if self.repeat {
-            p.rect_filled(
-                Rect::from_min_max(
-                    pos2(x(s.bar(self.a - 1)), y - 5.),
-                    pos2(x(s.bar(self.b)), y + 5.),
-                ),
-                2.,
-                GOLD.gamma_multiply(0.75),
-            );
-        }
-        for (i, _) in &s.sections {
-            let u = x(s.bar(*i - 1));
-            p.line_segment([pos2(u, y - 6.), pos2(u, y + 6.)], Stroke::new(1.2, GREY));
-        }
-        p.circle_filled(pos2(x(self.clock.t), y), 6., WHITE);
-        self.scrub(&res, false);
-        selected
     }
 }
 impl eframe::App for App {
@@ -529,7 +340,7 @@ impl eframe::App for App {
                 Ok(None) => {}
                 status => {
                     self.message = if status.is_ok_and(|r| r.is_some_and(|s| s.success())) {
-                        format!("Saved {}", out.display())
+                        format!("Saved {}", export_name(out))
                     } else {
                         "Export failed. Check the terminal for FFmpeg errors.".into()
                     };
@@ -555,17 +366,12 @@ impl App {
             })
         };
         let old_mix = self.mix;
-        if pressed(Key::F2) && !self.show_shortcuts {
-            self.show_mixer = !self.show_mixer;
-        } else if self.show_mixer {
-            if !ui.ctx().egui_wants_keyboard_input()
-                && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space))
-            {
-                self.play_pause(false);
-            }
+        let menu_open = Popup::is_any_open(ui.ctx());
+        if pressed(Key::F2) {
+            Popup::toggle_id(ui.ctx(), Id::new(SOUND_MENU));
         } else if pressed(Key::F1) {
-            self.show_shortcuts = !self.show_shortcuts;
-        } else if pressed(Key::Escape) && !self.show_shortcuts && !Popup::is_any_open(ui.ctx()) {
+            Popup::toggle_id(ui.ctx(), Id::new(SHORTCUTS_MENU));
+        } else if pressed(Key::Escape) && !menu_open {
             // A drag can have paused the audio temporarily. Don't resume on release.
             self.resume = false;
             if self.playing {
@@ -575,18 +381,7 @@ impl App {
         CentralPanel::default()
             .frame(Frame::new().fill(BG).inner_margin(12))
             .show(ui, |ui| {
-                let selected = self.controls(ui);
-                if !self.message.is_empty() {
-                    ui.horizontal(|ui| {
-                        ui.colored_label(MINT, &self.message);
-                        if ui.small_button("Dismiss").clicked() {
-                            self.message.clear()
-                        }
-                    });
-                }
-                if !self.error.is_empty() {
-                    ui.colored_label(GOLD, &self.error);
-                }
+                let selected = self.toolbar(ui);
                 let (r, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
                 let bounds = r.shrink2(vec2(0., r.height() * 0.22));
                 let res = ui
@@ -596,7 +391,10 @@ impl App {
                     } else {
                         CursorIcon::Grab
                     });
-                self.scrub(&res, true);
+                // A click outside an open menu only closes it.
+                if !(menu_open && res.clicked()) {
+                    self.scrub(&res, true);
+                }
                 let s = &self.songs[self.index];
                 view::draw(
                     ui.painter(),
@@ -620,69 +418,9 @@ impl App {
                     ui.ctx().request_repaint();
                 }
             });
-        if self.show_shortcuts {
-            self.shortcut_modal(ui);
-        } else if self.show_mixer {
-            let modal = Modal::new(Id::new("mixer"))
-                .frame(Frame::popup(ui.style()).inner_margin(20))
-                .show(ui.ctx(), |ui| self.mix.show(ui, self.playing));
-            if modal.inner {
-                self.play_pause(false);
-            }
-            if modal.should_close() {
-                self.show_mixer = false;
-            }
-        }
+        self.notices(ui.ctx());
         if self.mix != old_mix {
             self.audio.set_levels(self.mix.levels());
-        }
-    }
-    fn shortcut_modal(&mut self, ui: &Ui) {
-        let modal = Modal::new(Id::new("keyboard_shortcuts"))
-            .frame(Frame::popup(ui.style()).inner_margin(20))
-            .show(ui.ctx(), |ui| {
-                ui.set_width(340.);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Keyboard shortcuts").size(20.).color(WHITE));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Close  Esc").clicked() {
-                            ui.close();
-                        }
-                    });
-                });
-                ui.add_space(10.);
-                Grid::new("shortcut_list")
-                    .spacing([20., 9.])
-                    .show(ui, |ui| {
-                        for (keys, action) in [
-                            ("Space", "Play or pause"),
-                            ("Esc", "Stop playback or count-in"),
-                            ("Ctrl + Space", "Play from loop start"),
-                            ("L", "Toggle loop"),
-                            ("M", "Toggle metronome"),
-                            ("C", "Toggle chords-only playback"),
-                            ("V", "Toggle vocal melody"),
-                            ("←  /  →", "Previous / next bar"),
-                            ("Home", "Return to song start"),
-                            ("↑  /  ↓", "Speed up / slow down by 5%"),
-                            ("F", "Toggle fullscreen"),
-                            ("F1", "Show or hide shortcuts"),
-                            ("F2", "Show or hide mixer"),
-                        ] {
-                            Frame::new()
-                                .fill(BG)
-                                .corner_radius(5)
-                                .inner_margin(Margin::symmetric(9, 4))
-                                .show(ui, |ui| {
-                                    ui.label(RichText::new(keys).color(MINT).strong());
-                                });
-                            ui.label(RichText::new(action).color(WHITE));
-                            ui.end_row();
-                        }
-                    });
-            });
-        if modal.should_close() {
-            self.show_shortcuts = false;
         }
     }
 }
@@ -779,7 +517,7 @@ mod tests {
         let changing = frame(pointer(choice, false));
         let after = frame(vec![]);
         assert_eq!(app.index, 1);
-        for label in ["Restart", "Loop section", "BAR"] {
+        for label in ["Play", "100%", "Recording", "BAR"] {
             assert_eq!(
                 changing.get(label),
                 Some(&initial[label]),
@@ -792,128 +530,196 @@ mod tests {
             );
         }
     }
-    #[test]
-    fn mixer_controls_playback_and_resets_the_mix() {
-        let mut app = App::new(library().unwrap());
-        app.audio = Audio::disconnected();
-        let ctx = Context::default();
-        view::setup(&ctx);
-        let frame = |app: &mut App, events| {
-            let mut output = ctx.run_ui(
-                RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960., 680.))),
-                    events,
-                    ..Default::default()
-                },
-                |ui| app.panel(ui),
-            );
+    fn key_events(key: Key) -> Vec<Event> {
+        [true, false]
+            .map(|pressed| Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            })
+            .to_vec()
+    }
+    fn pointer_events(pos: Pos2, pressed: bool) -> Vec<Event> {
+        vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            },
+        ]
+    }
+    struct Screen {
+        app: App,
+        ctx: Context,
+        size: Vec2,
+    }
+    impl Screen {
+        fn new(size: Vec2) -> Self {
+            let mut app = App::new(library().unwrap());
+            app.audio = Audio::disconnected();
+            let ctx = Context::default();
+            view::setup(&ctx);
+            let mut screen = Self { app, ctx, size };
+            screen.frame(vec![]);
+            screen
+        }
+        fn frame(&mut self, events: Vec<Event>) -> Vec<(String, Rect)> {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+                events,
+                ..Default::default()
+            };
+            let mut output = self.ctx.run_ui(input, |ui| self.app.panel(ui));
             output.textures_delta.clear();
-            output.shapes
-        };
-        let key = |key| {
-            [true, false]
-                .map(|pressed| Event::Key {
-                    key,
-                    physical_key: None,
-                    pressed,
-                    repeat: false,
-                    modifiers: Modifiers::NONE,
-                })
-                .to_vec()
-        };
-        frame(&mut app, key(Key::F2));
-        assert!(app.show_mixer);
-        frame(&mut app, key(Key::Space));
-        assert!(app.playing);
-        let shapes = frame(&mut app, key(Key::L));
-        assert!(!app.repeat);
-        let click = |app: &mut App, label: &str| {
-            let pos = shapes
-                .iter()
-                .find_map(|s| match &s.shape {
-                    Shape::Text(t) if t.galley.text() == label => {
-                        Some(t.visual_bounding_rect().center())
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    Shape::Text(text)
+                        if shape.clip_rect.intersects(text.visual_bounding_rect()) =>
+                    {
+                        Some((text.galley.text().to_owned(), text.visual_bounding_rect()))
                     }
                     _ => None,
                 })
-                .unwrap();
-            for pressed in [true, false] {
-                frame(
-                    app,
-                    vec![
-                        Event::PointerMoved(pos),
-                        Event::PointerButton {
-                            pos,
-                            pressed,
-                            button: PointerButton::Primary,
-                            modifiers: Modifiers::NONE,
-                        },
-                    ],
-                );
-            }
-        };
-        click(&mut app, "Synth chords");
-        assert!(app.mix.chords.enabled && app.mix.recording.enabled);
-        click(&mut app, "Vocal melody");
-        assert!(app.mix.melody.enabled);
-        click(&mut app, "Reset mix");
-        assert!(app.mix == Mixer::default());
-        frame(&mut app, key(Key::Escape));
-        assert!(app.playing && !app.show_mixer);
+                .collect()
+        }
+        fn key(&mut self, key: Key) {
+            self.frame(key_events(key));
+        }
+        fn click(&mut self, pos: Pos2) {
+            self.frame(pointer_events(pos, true));
+            self.frame(pointer_events(pos, false));
+        }
+        // The last match is the one on top, since menus are painted after the toolbar.
+        fn find(&mut self, label: &str) -> Option<Rect> {
+            self.frame(vec![]);
+            self.frame(vec![])
+                .into_iter()
+                .rfind(|(text, _)| text == label)
+                .map(|(_, rect)| rect)
+        }
+        fn click_label(&mut self, label: &str) {
+            let rect = self
+                .find(label)
+                .unwrap_or_else(|| panic!("missing {label}"));
+            self.click(rect.center());
+        }
+        fn is_open(&self, menu: &str) -> bool {
+            Popup::is_id_open(&self.ctx, Id::new(menu))
+        }
+    }
+
+    #[test]
+    fn sound_menu_changes_the_mix_while_shortcuts_keep_working() {
+        let mut screen = Screen::new(vec2(960., 680.));
+        screen.key(Key::F2);
+        assert!(screen.is_open(SOUND_MENU));
+        screen.key(Key::Space);
+        assert!(screen.app.playing);
+        screen.key(Key::L);
+        assert!(screen.app.repeat);
+        screen.click_label("Synth chords");
+        assert_eq!(screen.app.mix.source_name(), "Recording + chords");
+        screen.click_label("Vocal melody");
+        assert_eq!(screen.app.mix.source_name(), "Custom mix");
+        screen.click_label("Chords only");
+        assert!(screen.app.mix.chords_only() && !screen.app.mix.melody.enabled);
+        screen.key(Key::C);
+        assert_eq!(screen.app.mix.source_name(), "Recording + chords");
+        screen.click_label("Reset mix");
+        assert!(screen.app.mix == Mixer::default());
+        assert!(screen.is_open(SOUND_MENU));
+        screen.key(Key::Escape);
+        assert!(screen.app.playing && !screen.is_open(SOUND_MENU));
     }
     #[test]
-    fn shortcut_modal_blocks_player_keys_and_closes_with_escape_or_f1() {
-        let mut app = App::new(library().unwrap());
-        app.audio = Audio::disconnected();
-        app.playing = true;
-        let ctx = Context::default();
-        view::setup(&ctx);
-        let press = |app: &mut App, key| {
-            let input = RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960., 680.))),
-                events: [true, false]
-                    .map(|pressed| Event::Key {
-                        key,
-                        physical_key: None,
-                        pressed,
-                        repeat: false,
-                        modifiers: Modifiers::NONE,
-                    })
-                    .into(),
-                ..Default::default()
-            };
-            let mut output = ctx.run_ui(input, |ui| app.panel(ui));
-            output.textures_delta.clear();
-            output.shapes
+    fn clicking_the_grid_closes_a_menu_without_seeking() {
+        let mut screen = Screen::new(vec2(1280., 850.));
+        let grid = pos2(700., 420.);
+        screen.key(Key::F2);
+        screen.click(grid);
+        assert!(!screen.is_open(SOUND_MENU));
+        assert_eq!(screen.app.clock.t, 0.);
+        screen.click(grid);
+        assert!(screen.app.clock.t > 0.);
+    }
+    #[test]
+    fn shortcuts_open_from_the_keyboard_and_the_more_menu() {
+        let mut screen = Screen::new(vec2(960., 680.));
+        screen.app.playing = true;
+        screen.key(Key::F1);
+        let last = screen.find("This list").unwrap();
+        assert!(Rect::from_min_size(Pos2::ZERO, screen.size).contains_rect(last));
+        screen.key(Key::Escape);
+        assert!(!screen.is_open(SHORTCUTS_MENU) && screen.app.playing);
+        screen.app.repeat = true;
+        screen.app.clock.t = 1.;
+        screen.app.resume = true;
+        screen.key(Key::Escape);
+        assert!(!screen.app.playing && !screen.app.resume && screen.app.repeat);
+        assert_eq!(screen.app.clock.t, 1.);
+
+        screen.click(pos2(928., 32.));
+        assert!(screen.is_open("more_menu"));
+        screen.click_label("Keyboard shortcuts");
+        assert!(screen.is_open(SHORTCUTS_MENU));
+        assert!(screen.find("This list").is_some());
+        screen.key(Key::F1);
+        assert!(!screen.is_open(SHORTCUTS_MENU));
+    }
+    #[test]
+    fn section_map_seeks_and_sets_the_loop() {
+        let mut screen = Screen::new(vec2(1280., 850.));
+        let s = screen.app.songs[0].clone();
+        let verse = screen.find("Verse 2").unwrap().center();
+        screen.click(verse);
+        assert_eq!(screen.app.clock.t, s.bar(14));
+        assert!(!screen.app.repeat);
+
+        let mut drag = |from: f32, to: f32| {
+            screen.frame(pointer_events(pos2(from, verse.y), true));
+            screen.frame(vec![Event::PointerMoved(pos2((from + to) / 2., verse.y))]);
+            screen.frame(vec![Event::PointerMoved(pos2(to, verse.y))]);
+            screen.frame(pointer_events(pos2(to, verse.y), false));
+            (screen.app.a, screen.app.b, screen.app.repeat)
         };
-        press(&mut app, Key::F1);
-        assert!(app.show_shortcuts);
-        press(&mut app, Key::Space);
-        let shapes = press(&mut app, Key::L);
-        assert!(app.playing && !app.repeat);
-        for label in [
-            "Keyboard shortcuts",
-            "Ctrl + Space",
-            "Show or hide shortcuts",
-        ] {
-            assert!(shapes.iter().any(|shape| matches!(&shape.shape, Shape::Text(t)
-                if t.galley.text() == label && shape.clip_rect.contains_rect(t.visual_bounding_rect()))), "{label}");
+        let width = 1256.;
+        let x = |bar: usize| 12. + width * (s.bar(bar) / s.duration) as f32;
+        let middle = |bar: usize| (x(bar - 1) + x(bar)) / 2.;
+        assert_eq!(drag(middle(20), middle(30)), (20, 30, true));
+        assert_eq!(drag(x(30), middle(34)), (20, 34, true));
+        assert_eq!(drag(x(19), middle(24)), (24, 34, true));
+        assert_eq!(drag(middle(50), middle(40)), (40, 50, true));
+        assert_eq!(screen.app.clock.t, s.bar(39));
+    }
+    #[test]
+    fn notices_leave_the_music_in_place() {
+        let mut screen = Screen::new(vec2(1280., 850.));
+        let bar = screen.find("BAR").unwrap();
+        screen.app.message = "Saved exports/honey.mp4".into();
+        screen.app.error = "No audio device".into();
+        assert!(screen.find("Saved exports/honey.mp4").is_some());
+        assert_eq!(screen.find("BAR").unwrap(), bar);
+        screen.click_label("Dismiss");
+        assert!(screen.app.error.is_empty() && !screen.app.message.is_empty());
+        screen.click_label("Dismiss");
+        assert!(screen.app.message.is_empty());
+    }
+    #[test]
+    fn toolbar_fits_the_smallest_window() {
+        for (width, sound) in [(960., "Sound"), (1280., "Recording")] {
+            let mut screen = Screen::new(vec2(width, 680.));
+            let play = screen.find("Play").unwrap();
+            let sound = screen.find(sound).unwrap();
+            assert!((play.center().y - sound.center().y).abs() < 3.);
+            screen.click(pos2(width - 32., play.center().y));
+            assert!(screen.is_open("more_menu"), "{width}");
         }
-        press(&mut app, Key::Escape);
-        assert!(!app.show_shortcuts);
-        assert!(app.playing);
-        press(&mut app, Key::F1);
-        assert!(app.show_shortcuts);
-        press(&mut app, Key::F1);
-        assert!(!app.show_shortcuts);
-        app.repeat = true;
-        app.clock.t = 1.;
-        press(&mut app, Key::Escape);
-        assert!(!app.playing && app.repeat);
-        assert_eq!(app.clock.t, 1.);
-        app.resume = true;
-        press(&mut app, Key::Escape);
-        assert!(!app.resume && !app.playing);
     }
     #[test]
     fn keyboard_and_seek() {

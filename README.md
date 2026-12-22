@@ -10,14 +10,14 @@ This first build targets Linux with Rust 2024 edition, SDL2 and Rubber Band 3 or
 
 ## Practice
 
-Try **Refrain 3** in Honey I Sure Miss You. Choose **Loop section**, set speed to **75%**, and press **Space**. You get one bar of clicks before playing. The loop repeats directly. To practice only the last line, set the range to bars 83–86.
+Click **Refrain 3** in the section map of Honey I Sure Miss You. Open the arrow beside **Loop** and choose **Loop Refrain 3**, set speed to **75%**, and press **Space**. You get one bar of clicks before playing. The loop repeats directly. To practice only the last line, drag across its bars in the section map or set the range to bars 83–86 in the Loop menu.
 
 Start before the loop to hear the lead-in once, then repeat just the selected bars. Start after the loop to play through to the end of the song. Ctrl+Space takes you back to the loop from either side.
 
 | Control | Action |
 | --- | --- |
 | Space | Play or pause. Disable Count-in for immediate starts. |
-| Esc | Stop playback or count-in in place. Open menus and the shortcut reference close first. |
+| Esc | Stop playback or count-in in place. An open menu closes first. |
 | Left / Right | Previous or next bar |
 | Up / Down | Change speed by five percentage points, 40–125% |
 | Home | Return to the start |
@@ -27,21 +27,23 @@ Start before the loop to hear the lead-in once, then repeat just the selected ba
 | M | Toggle the metronome during practice. It follows the chart’s beat times and accents the first beat of each bar. Count-in and video exports are independent. |
 | L | Toggle looping of the inclusive bar range. Seeking keeps the loop enabled. |
 | F | Toggle fullscreen |
-| F1 | Show or hide keyboard shortcuts. Esc also closes the reference. |
-| F2 | Open or close the practice mixer. Space plays or pauses while mixing. |
-| Progress strip | Click or drag to seek. Marks show section boundaries. |
+| F1 | Show or hide keyboard shortcuts. |
+| F2 | Open or close the Sound menu. Other shortcuts keep working while a menu is open. |
+| Section map | Click a section to go to its start. Drag across bars to loop them, or drag a gold edge to adjust the loop. Hover for names that don't fit. |
+| Progress strip | Click or drag to seek. |
 | Scrolling grid | Click to jump, or drag left to move forward and right to rewind. Playback pauses during a drag and resumes on release if it was playing. |
-| Bars | Drag each number or click to type |
-| Zoom | Change horizontal beat spacing |
-| Export MP4 | Save the full arrangement at normal speed with count-in and chapters under `exports/` |
+| Loop menu | Set the exact bars, or loop the current section. Drag a number or click it to type. |
+| Speed | Click the percentage to choose a speed. |
+| More menu, Zoom | Change horizontal beat spacing |
+| More menu, Export MP4 | Save the full arrangement at normal speed with count-in and chapters under `exports/` |
 
-**Mixer (F2)** lets you blend the recording and synth chords, set separate metronome and count-in levels, and control the overall volume with Master. Check a source to hear it. Unchecking it keeps the slider setting. To practice singing, try the recording at 25% and synth chords at 75%. Lower Master if a loud combination distorts.
+**Sound (F2)** lets you blend the recording and synth chords, set separate metronome and count-in levels, and control the overall volume with Master. Check a source to hear it. Unchecking it keeps the slider setting. The buttons at the top switch between common combinations without changing levels, and the toolbar shows which one is active. To practice singing, try the recording at 25% and synth chords at 75%. Lower Master if a loud combination distorts.
 
-**Vocal melody (V)** plays a steady synth tone for each note in the pitch guide. It starts off. For singing practice, press C then V to hear the chords and melody together. Press V again to sing the line unaided. For melody alone, turn off Recording and Synth chords in the mixer. The guide follows the stored note timings, including rests and changes within a word.
+**Vocal melody (V)** plays a steady synth tone for each note in the pitch guide. It starts off. For singing practice, press C then V to hear the chords and melody together. Press V again to sing the line unaided. For melody alone, turn off Recording and Synth chords in the Sound menu. The guide follows the stored note timings, including rests and changes within a word.
 
 **Chords only (C)** isolates the synth accompaniment. Press C again to restore the previous source selection. The synth plays the notes in each standard-tuning guitar diagram at chord changes and repeats held chords on the first beat of each bar. Vocal melody, Count-in and Metronome stay independent.
 
-Adjustments apply live and carry across songs until you quit or choose **Reset mix**. Esc closes the mixer without stopping playback. MP4 exports still use the original recording and count-in.
+Adjustments apply live and carry across songs until you quit or choose **Reset mix**. Esc closes the menu without stopping playback. MP4 exports still use the original recording and count-in.
 
 When you play the recording, FFmpeg decodes it to stereo PCM on a worker thread. One decoded track stays in memory. Speed changes restart processing from the playback position and can produce a short interruption. The clock follows frames consumed from SDL's queue. Output-device and Bluetooth latency can still affect perceived sync.
 

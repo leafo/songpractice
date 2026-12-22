@@ -1,4 +1,4 @@
-use crate::view::{BG, GREY, MINT, WHITE};
+use crate::view::{BG, GREY, GRID, MINT, WHITE};
 use eframe::egui::*;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -20,10 +20,21 @@ impl Channel {
         ui.horizontal(|ui| {
             let color = if self.enabled { WHITE } else { GREY };
             ui.allocate_ui_with_layout(
-                vec2(132., 32.),
+                vec2(128., 32.),
                 Layout::left_to_right(Align::Center),
                 |ui| {
-                    ui.set_min_width(132.);
+                    ui.set_min_width(128.);
+                    if self.enabled {
+                        let widgets = &mut ui.visuals_mut().widgets;
+                        for w in [
+                            &mut widgets.inactive,
+                            &mut widgets.hovered,
+                            &mut widgets.active,
+                        ] {
+                            w.bg_fill = MINT;
+                            w.fg_stroke.color = BG;
+                        }
+                    }
                     ui.checkbox(&mut self.enabled, RichText::new(name).color(color));
                 },
             );
@@ -33,22 +44,27 @@ impl Channel {
                 Color32::from_rgb(65, 83, 101)
             };
             ui.visuals_mut().selection.bg_fill = fill;
-            ui.spacing_mut().slider_width = 230.;
+            ui.spacing_mut().slider_width = 164.;
             ui.add(
                 Slider::new(&mut self.volume, 0..=100)
                     .show_value(false)
+                    .handle_shape(style::HandleShape::Circle)
                     .trailing_fill(true),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!("{}%", self.volume))
-                        .monospace()
-                        .color(color),
-                );
+                ui.label(RichText::new(format!("{}%", self.volume)).color(color));
             });
         });
     }
 }
+
+// Recording, synth chords, vocal melody.
+const SOURCES: [(&str, [bool; 3]); 4] = [
+    ("Recording", [true, false, false]),
+    ("Recording + chords", [true, true, false]),
+    ("Chords only", [false, true, false]),
+    ("Chords + melody", [false, true, true]),
+];
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Mixer {
@@ -119,47 +135,62 @@ impl Mixer {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, playing: bool) -> bool {
-        ui.set_width(448.);
-        ui.spacing_mut().item_spacing.y = 8.;
-        ui.spacing_mut().button_padding = vec2(10., 6.);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Practice mixer").size(20.).color(WHITE));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Close  Esc").clicked() {
-                    ui.close();
+    fn sources(&self) -> [bool; 3] {
+        [self.recording, self.chords, self.melody].map(|c| c.enabled)
+    }
+
+    pub fn source_name(&self) -> &'static str {
+        SOURCES
+            .iter()
+            .find(|(_, on)| *on == self.sources())
+            .map_or("Custom mix", |(name, _)| name)
+    }
+
+    fn select_sources(&mut self, [recording, chords, melody]: [bool; 3]) {
+        // The C key restores the sources that were on before chords were isolated.
+        if !recording && chords {
+            if !self.chords_only() {
+                self.toggle_chords_only();
+            }
+        } else {
+            self.recording.enabled = recording;
+            self.chords.enabled = chords;
+        }
+        self.melody.enabled = melody;
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = 4.;
+        Grid::new("sources").spacing([6., 6.]).show(ui, |ui| {
+            for (i, (name, on)) in SOURCES.into_iter().enumerate() {
+                let (fill, ink) = if on == self.sources() {
+                    (Color32::from_rgb(32, 83, 81), MINT)
+                } else {
+                    (GRID, WHITE)
+                };
+                let button = Button::new(RichText::new(name).color(ink)).fill(fill);
+                if ui.add_sized([177., 36.], button).clicked() {
+                    self.select_sources(on);
                 }
-            });
+                if i % 2 == 1 {
+                    ui.end_row();
+                }
+            }
         });
         ui.add_space(4.);
-        ui.label(RichText::new("ACCOMPANIMENT").size(12.).color(MINT));
         self.recording.row(ui, "Recording");
         self.chords.row(ui, "Synth chords");
         self.melody.row(ui, "Vocal melody");
         ui.separator();
-        ui.label(RichText::new("TIMING").size(12.).color(MINT));
         self.metronome.row(ui, "Metronome");
         self.count.row(ui, "Count-in");
         ui.separator();
         self.master.row(ui, "Master");
-        ui.add_space(4.);
-        ui.horizontal(|ui| {
-            let play = ui
-                .add(
-                    Button::new(RichText::new(if playing { "Pause" } else { "Play" }).color(BG))
-                        .min_size(vec2(84., 32.))
-                        .fill(MINT),
-                )
-                .clicked();
-            ui.label(RichText::new("Space").color(GREY));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Reset mix").clicked() {
-                    *self = Self::default();
-                }
-            });
-            play
-        })
-        .inner
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            if ui.button("Reset mix").clicked() {
+                *self = Self::default();
+            }
+        });
     }
 }
 

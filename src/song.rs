@@ -124,6 +124,9 @@ impl Song {
                 .unwrap_or(self.duration)
         }
     }
+    pub fn bars(&self) -> usize {
+        self.grid.len().div_ceil(self.beats_per_bar)
+    }
     pub fn section(&self, t: f64) -> usize {
         self.sections
             .partition_point(|&(b, _)| self.bar(b - 1) <= t)

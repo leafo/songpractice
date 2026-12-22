@@ -1,0 +1,850 @@
+use super::{App, time};
+use crate::{
+    song::Song,
+    view::{self, BG, GOLD, GREY, GRID, MINT, WHITE},
+};
+use eframe::egui::*;
+
+pub const SOUND_MENU: &str = "sound_menu";
+pub const SHORTCUTS_MENU: &str = "shortcuts_menu";
+
+const MINT_FILL: Color32 = Color32::from_rgb(32, 83, 81);
+const GOLD_FILL: Color32 = Color32::from_rgb(84, 69, 43);
+const MENU_FILL: Color32 = Color32::from_rgb(30, 48, 69);
+const MENU_EDGE: Color32 = Color32::from_rgb(72, 97, 122);
+const SECTION: Color32 = Color32::from_rgb(34, 53, 74);
+const SECTION_NOW: Color32 = Color32::from_rgb(59, 83, 108);
+const HEIGHT: f32 = 40.;
+const GAP: f32 = 8.;
+const SPEEDS: [u32; 10] = [40, 50, 60, 70, 75, 80, 90, 100, 110, 125];
+const SHORTCUTS: [(&str, &str); 13] = [
+    ("Space", "Play or pause"),
+    ("Ctrl + Space", "Play from the loop start"),
+    ("Esc", "Close a menu, or stop"),
+    ("Home", "Return to the start"),
+    ("←  /  →", "Previous or next bar"),
+    ("↑  /  ↓", "Faster or slower by 5%"),
+    ("L", "Loop on or off"),
+    ("M", "Metronome"),
+    ("C", "Chords only"),
+    ("V", "Vocal melody"),
+    ("F2", "Sound menu"),
+    ("F", "Fullscreen"),
+    ("F1", "This list"),
+];
+
+#[derive(Clone, Copy)]
+pub enum MapDrag {
+    New(usize),
+    Start,
+    End,
+}
+
+#[derive(Clone, Copy)]
+enum Icon {
+    Play,
+    Pause,
+    Start,
+    Metronome,
+    // The beat being counted, if a count-in is running.
+    CountIn(Option<usize>),
+    Loop,
+    Sound,
+    Down,
+    More,
+}
+
+impl Icon {
+    fn paint(self, p: &Painter, center: Pos2, ink: Color32) {
+        let at = |x: f32, y: f32| center + vec2(x - 10., y - 10.) * 0.9;
+        let line = |points: &[(f32, f32)], width: f32| {
+            p.line(
+                points.iter().map(|&(x, y)| at(x, y)).collect(),
+                Stroke::new(width, ink),
+            );
+        };
+        match self {
+            Self::Play => {
+                p.add(Shape::convex_polygon(
+                    vec![at(6., 3.5), at(17., 10.), at(6., 16.5)],
+                    ink,
+                    Stroke::NONE,
+                ));
+            }
+            Self::Pause => {
+                line(&[(6.5, 3.), (6.5, 17.)], 3.5);
+                line(&[(13.5, 3.), (13.5, 17.)], 3.5);
+            }
+            Self::Start => {
+                line(&[(4., 4.), (4., 16.)], 2.);
+                line(&[(16., 4.5), (16., 15.5), (7.5, 10.), (16., 4.5)], 2.);
+            }
+            Self::Metronome => {
+                line(
+                    &[(7.5, 3.), (12.5, 3.), (15.5, 17.), (4.5, 17.), (7.5, 3.)],
+                    2.,
+                );
+                line(&[(10., 13.), (15.5, 5.)], 2.);
+            }
+            Self::CountIn(beat) => {
+                for k in 0..4 {
+                    let color = match beat {
+                        Some(now) if now == k => GOLD,
+                        Some(_) => ink.gamma_multiply(0.6),
+                        None => ink,
+                    };
+                    p.text(
+                        center + vec2((k % 2) as f32 * 13. - 6.5, (k / 2) as f32 * 13. - 6.5),
+                        Align2::CENTER_CENTER,
+                        k + 1,
+                        FontId::proportional(13.),
+                        color,
+                    );
+                }
+            }
+            Self::Loop => {
+                line(&[(14., 2.5), (17., 5.5), (14., 8.5)], 2.);
+                line(&[(17., 5.5), (5.5, 5.5), (3., 8.), (3., 10.)], 2.);
+                line(&[(6., 17.5), (3., 14.5), (6., 11.5)], 2.);
+                line(&[(3., 14.5), (14.5, 14.5), (17., 12.), (17., 10.)], 2.);
+            }
+            Self::Sound => {
+                for (x, knob) in [(4., 12.), (10., 6.5), (16., 10.)] {
+                    line(&[(x, 3.), (x, 17.)], 2.);
+                    line(&[(x - 2.5, knob), (x + 2.5, knob)], 2.);
+                }
+            }
+            Self::Down => line(&[(5.5, 8.), (10., 12.5), (14.5, 8.)], 2.),
+            Self::More => {
+                for x in [4., 10., 16.] {
+                    p.circle_filled(at(x, 10.), 1.8, ink);
+                }
+            }
+        }
+    }
+}
+
+struct Tool<'a> {
+    name: &'a str,
+    text: &'a str,
+    icon: Option<Icon>,
+    menu: bool,
+    width: f32,
+    fill: Color32,
+    ink: Color32,
+    corners: CornerRadius,
+}
+
+impl Default for Tool<'_> {
+    fn default() -> Self {
+        Self {
+            name: "",
+            text: "",
+            icon: None,
+            menu: false,
+            width: HEIGHT,
+            fill: GRID,
+            ink: WHITE,
+            corners: CornerRadius::same(6),
+        }
+    }
+}
+
+impl Tool<'_> {
+    fn toggled(self, on: bool) -> Self {
+        if on {
+            Self {
+                fill: MINT_FILL,
+                ink: MINT,
+                ..self
+            }
+        } else {
+            self
+        }
+    }
+
+    fn show(self, ui: &mut Ui) -> Response {
+        let (r, res) = ui.allocate_exact_size(vec2(self.width, HEIGHT), Sense::click());
+        res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), self.name));
+        let fill = if res.hovered() {
+            self.fill.lerp_to_gamma(WHITE, 0.1)
+        } else {
+            self.fill
+        };
+        let p = ui.painter();
+        p.rect_filled(r, self.corners, fill);
+        if res.has_focus() {
+            p.rect_stroke(r, self.corners, Stroke::new(2., WHITE), StrokeKind::Inside);
+        }
+        if self.text.is_empty() {
+            if let Some(icon) = self.icon {
+                icon.paint(p, r.center(), self.ink);
+            }
+            return res;
+        }
+        let icon_width = if self.icon.is_some() { 26. } else { 0. };
+        let menu_width = if self.menu { 26. } else { 0. };
+        let text = WidgetText::from(RichText::new(self.text).size(15.).color(self.ink))
+            .into_galley(
+                ui,
+                Some(TextWrapMode::Truncate),
+                self.width - 20. - icon_width - menu_width,
+                FontId::proportional(15.),
+            );
+        let left = if self.menu {
+            r.left() + 12.
+        } else {
+            r.center().x - (icon_width + text.size().x) / 2.
+        };
+        if let Some(icon) = self.icon {
+            icon.paint(p, pos2(left + 9., r.center().y), self.ink);
+        }
+        if self.menu {
+            Icon::Down.paint(p, pos2(r.right() - 18., r.center().y), self.ink);
+        }
+        p.galley(
+            pos2(left + icon_width, r.center().y - text.size().y / 2.),
+            text,
+            self.ink,
+        );
+        res
+    }
+}
+
+pub fn menu_frame() -> Frame {
+    Frame::new()
+        .fill(MENU_FILL)
+        .stroke(Stroke::new(1., MENU_EDGE))
+        .corner_radius(8)
+        .inner_margin(12)
+        .shadow(Shadow {
+            offset: [0, 8],
+            blur: 20,
+            spread: 0,
+            color: Color32::from_black_alpha(110),
+        })
+}
+
+fn menu(
+    button: &Response,
+    toggle: bool,
+    id: &str,
+    align: RectAlign,
+    width: f32,
+    content: impl FnOnce(&mut Ui),
+) {
+    Popup::from_response(button)
+        .open_memory((toggle && button.clicked()).then_some(SetOpenCommand::Toggle))
+        .id(Id::new(id))
+        .align(align)
+        .gap(6.)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .frame(menu_frame())
+        .show(|ui| {
+            ui.set_width(width);
+            ui.spacing_mut().interact_size.y = 32.;
+            ui.spacing_mut().button_padding = vec2(10., 6.);
+            content(ui);
+        });
+}
+
+fn wide_button(ui: &mut Ui, text: impl Into<WidgetText>) -> bool {
+    ui.add_sized([ui.available_width(), 36.], Button::new(text.into()))
+        .clicked()
+}
+
+fn menu_item(ui: &mut Ui, text: &str, key: &str, enabled: bool) -> bool {
+    ui.add_enabled(
+        enabled,
+        Button::new((text, Atom::grow(), RichText::new(key).color(GREY)))
+            .frame_when_inactive(false)
+            .min_size(vec2(ui.available_width(), 36.)),
+    )
+    .clicked()
+}
+
+fn bar_stepper(ui: &mut Ui, value: &mut usize, range: std::ops::RangeInclusive<usize>) {
+    let (min, max) = (*range.start(), *range.end());
+    if ui.button("−").clicked() {
+        *value = (*value - 1).max(min);
+    }
+    ui.add(DragValue::new(value).range(range));
+    if ui.button("+").clicked() {
+        *value = (*value + 1).min(max);
+    }
+}
+
+pub fn toggle_fullscreen(ctx: &Context) {
+    ctx.send_viewport_cmd(ViewportCommand::Fullscreen(
+        !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)),
+    ));
+}
+
+fn section_bars(s: &Song, i: usize) -> (usize, usize) {
+    (
+        s.sections[i].0,
+        s.sections.get(i + 1).map_or(s.bars(), |next| next.0 - 1),
+    )
+}
+
+impl App {
+    // Returns the chosen song so the caller can switch after the frame is drawn.
+    pub fn toolbar(&mut self, ui: &mut Ui) -> usize {
+        let s = self.songs[self.index].clone();
+        let bar = (s.beat(self.clock.t).max(0.) as usize / s.beats_per_bar + 1).min(s.bars());
+        if !ui.ctx().egui_wants_keyboard_input() {
+            self.handle_shortcuts(ui, &s, bar);
+        }
+        let mut selected = self.index;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            let wide = ui.available_width() >= 1126.;
+            let sound_width = if wide { 208. } else { 120. };
+            let clock_width = if wide { 156. } else { 40. };
+            let fixed = 104. + 126. + 179. + sound_width + clock_width + 4. * HEIGHT + 9. * GAP;
+            let spare = (ui.available_width() - fixed).max(100.);
+            let song_width = spare.min(240.);
+
+            self.play_tools(ui);
+            let song = Tool {
+                name: "Song",
+                text: &s.title,
+                menu: true,
+                width: song_width,
+                ..Default::default()
+            }
+            .show(ui);
+            menu(
+                &song,
+                true,
+                "song_menu",
+                RectAlign::BOTTOM_START,
+                300.,
+                |ui| self.song_menu(ui, &mut selected),
+            );
+            ui.add_space(spare - song_width);
+            self.position(ui, &s, bar, clock_width, wide);
+            self.speed_tools(ui);
+            self.timing_tools(ui, &s);
+            self.loop_tools(ui, &s);
+            let sound = Tool {
+                name: "Sound",
+                text: if wide {
+                    self.mix.source_name()
+                } else {
+                    "Sound"
+                },
+                icon: Some(Icon::Sound),
+                menu: true,
+                width: sound_width,
+                ..Default::default()
+            }
+            .show(ui)
+            .on_hover_text("Sound (F2)");
+            menu(
+                &sound,
+                true,
+                SOUND_MENU,
+                RectAlign::BOTTOM_END,
+                360.,
+                |ui| self.mix.show(ui),
+            );
+            self.more_tools(ui);
+        });
+        ui.add_space(3.);
+        self.song_map(ui, &s);
+        selected
+    }
+
+    fn play_tools(&mut self, ui: &mut Ui) {
+        let play = Tool {
+            name: "Play or pause",
+            text: if self.playing { "Pause" } else { "Play" },
+            icon: Some(if self.playing {
+                Icon::Pause
+            } else {
+                Icon::Play
+            }),
+            width: 104.,
+            fill: MINT,
+            ink: BG,
+            ..Default::default()
+        }
+        .show(ui)
+        .on_hover_text(if self.repeat {
+            "Space to play or pause\nCtrl+Space or Ctrl+click to play from the loop start"
+        } else {
+            "Space to play or pause"
+        });
+        if play.clicked() {
+            self.play_pause(ui.input(|i| i.modifiers.ctrl));
+        }
+        let start = Tool {
+            name: "Return to the start",
+            icon: Some(Icon::Start),
+            ..Default::default()
+        }
+        .show(ui)
+        .on_hover_text("Return to the start (Home)");
+        if start.clicked() {
+            self.seek(0.);
+        }
+    }
+
+    fn song_menu(&self, ui: &mut Ui, selected: &mut usize) {
+        ui.spacing_mut().item_spacing.y = 2.;
+        for (i, song) in self.songs.iter().enumerate() {
+            let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 48.), Sense::click());
+            res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &song.title));
+            let current = i == self.index;
+            if current || res.hovered() || res.has_focus() {
+                ui.painter()
+                    .rect_filled(r, 6., if current { MINT_FILL } else { GRID });
+            }
+            let ink = if current { MINT } else { WHITE };
+            for (text, size, color, y) in
+                [(&song.title, 15., ink, 15.), (&song.artist, 13., GREY, 34.)]
+            {
+                let text = WidgetText::from(RichText::new(text).size(size).color(color))
+                    .into_galley(
+                        ui,
+                        Some(TextWrapMode::Truncate),
+                        r.width() - 74.,
+                        FontId::proportional(size),
+                    );
+                ui.painter().galley(
+                    pos2(r.left() + 12., r.top() + y - text.size().y / 2.),
+                    text,
+                    color,
+                );
+            }
+            ui.painter().text(
+                r.right_center() - vec2(12., 0.),
+                Align2::RIGHT_CENTER,
+                time(song.duration),
+                FontId::proportional(14.),
+                GREY,
+            );
+            if res.clicked() {
+                *selected = i;
+                ui.close();
+            }
+        }
+    }
+
+    fn speed_tools(&mut self, ui: &mut Ui) {
+        let old = self.speed;
+        let percent = format!("{old}%");
+        let speed = ui
+            .scope(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.;
+                let left = CornerRadius {
+                    nw: 6,
+                    sw: 6,
+                    ..CornerRadius::ZERO
+                };
+                let right = CornerRadius {
+                    ne: 6,
+                    se: 6,
+                    ..CornerRadius::ZERO
+                };
+                let part = |ui: &mut Ui, name, text, width, corners| {
+                    Tool {
+                        name,
+                        text,
+                        width,
+                        corners,
+                        ..Default::default()
+                    }
+                    .show(ui)
+                };
+                if part(ui, "Slower by 5%", "−", 34., left).clicked() {
+                    self.speed = (self.speed - 5).max(40);
+                }
+                let speed = part(ui, "Speed", &percent, 58., CornerRadius::ZERO)
+                    .on_hover_text("Choose speed");
+                if part(ui, "Faster by 5%", "+", 34., right).clicked() {
+                    self.speed = (self.speed + 5).min(125);
+                }
+                speed
+            })
+            .inner;
+        menu(&speed, true, "speed_menu", RectAlign::BOTTOM, 304., |ui| {
+            Grid::new("speeds").spacing([6., 6.]).show(ui, |ui| {
+                for (i, percent) in SPEEDS.into_iter().enumerate() {
+                    let (fill, ink) = if percent == self.speed {
+                        (MINT_FILL, MINT)
+                    } else {
+                        (GRID, WHITE)
+                    };
+                    let text = RichText::new(format!("{percent}%")).color(ink);
+                    if ui
+                        .add_sized([56., 36.], Button::new(text).fill(fill))
+                        .clicked()
+                    {
+                        self.speed = percent;
+                        ui.close();
+                    }
+                    if i % 5 == 4 {
+                        ui.end_row();
+                    }
+                }
+            });
+        });
+        if old != self.speed {
+            self.speed_changed();
+        }
+    }
+
+    fn timing_tools(&mut self, ui: &mut Ui, s: &Song) {
+        let metronome = Tool {
+            name: "Metronome",
+            icon: Some(Icon::Metronome),
+            ..Default::default()
+        }
+        .toggled(self.mix.metronome.enabled)
+        .show(ui)
+        .on_hover_text("Metronome (M)");
+        if metronome.clicked() {
+            self.mix.metronome.enabled = !self.mix.metronome.enabled;
+        }
+        let beat = (self.clock.remaining > 0.)
+            .then(|| view::count_beat(s, self.clock))
+            .filter(|&beat| beat >= 0.)
+            .map(|beat| beat as usize);
+        let count = Tool {
+            name: "Count-in",
+            icon: Some(Icon::CountIn(beat)),
+            ..Default::default()
+        }
+        .toggled(self.mix.count.enabled)
+        .show(ui)
+        .on_hover_text("Count-in");
+        if count.clicked() {
+            self.mix.count.enabled = !self.mix.count.enabled;
+        }
+    }
+
+    fn loop_tools(&mut self, ui: &mut Ui, s: &Song) {
+        let (fill, ink) = if self.repeat {
+            (GOLD_FILL, GOLD)
+        } else {
+            (GRID, WHITE)
+        };
+        let edit = ui
+            .scope(|ui| {
+                ui.spacing_mut().item_spacing.x = 1.;
+                let toggle = Tool {
+                    name: "Loop",
+                    text: &format!("Loop {}–{}", self.a, self.b),
+                    icon: Some(Icon::Loop),
+                    width: 146.,
+                    fill,
+                    ink,
+                    corners: CornerRadius {
+                        nw: 6,
+                        sw: 6,
+                        ..CornerRadius::ZERO
+                    },
+                    ..Default::default()
+                }
+                .show(ui)
+                .on_hover_text("Loop on or off (L)");
+                if toggle.clicked() {
+                    self.toggle_loop();
+                }
+                Tool {
+                    name: "Edit loop bars",
+                    icon: Some(Icon::Down),
+                    width: 32.,
+                    fill,
+                    ink,
+                    corners: CornerRadius {
+                        ne: 6,
+                        se: 6,
+                        ..CornerRadius::ZERO
+                    },
+                    ..Default::default()
+                }
+                .show(ui)
+                .on_hover_text("Edit loop bars")
+            })
+            .inner;
+        menu(
+            &edit,
+            true,
+            "loop_menu",
+            RectAlign::BOTTOM_END,
+            316.,
+            |ui| {
+                let old = (self.a, self.b);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Bars").color(GREY));
+                    bar_stepper(ui, &mut self.a, 1..=self.b);
+                    ui.label(RichText::new("to").color(GREY));
+                    bar_stepper(ui, &mut self.b, self.a..=s.bars());
+                });
+                if old != (self.a, self.b) && self.repeat {
+                    self.start_loop();
+                }
+                ui.add_space(4.);
+                let section = s.section(self.clock.t);
+                if wide_button(ui, format!("Loop {}", s.sections[section].1)) {
+                    (self.a, self.b) = section_bars(s, section);
+                    self.start_loop();
+                    ui.close();
+                }
+            },
+        );
+    }
+
+    fn more_tools(&mut self, ui: &mut Ui) {
+        let more = Tool {
+            name: "More",
+            icon: Some(Icon::More),
+            ..Default::default()
+        }
+        .show(ui)
+        .on_hover_text("More");
+        let mut shortcuts = false;
+        menu(
+            &more,
+            true,
+            "more_menu",
+            RectAlign::BOTTOM_END,
+            256.,
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(10.);
+                    ui.label(RichText::new("Zoom").color(WHITE));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("+").clicked() {
+                            self.zoom = (self.zoom + 0.2).min(2.);
+                        }
+                        ui.add_sized(
+                            [48., 32.],
+                            Label::new(
+                                RichText::new(format!("{:.0}%", self.zoom * 100.)).color(WHITE),
+                            ),
+                        );
+                        if ui.button("−").clicked() {
+                            self.zoom = (self.zoom - 0.2).max(0.8);
+                        }
+                    });
+                });
+                if menu_item(ui, "Fullscreen", "F", true) {
+                    toggle_fullscreen(ui.ctx());
+                    ui.close();
+                }
+                if menu_item(ui, "Keyboard shortcuts", "F1", true) {
+                    shortcuts = true;
+                }
+                ui.separator();
+                if menu_item(ui, "Export MP4", "", self.export.is_none()) {
+                    if let Err(e) = self.start_export() {
+                        self.message = e.to_string();
+                    }
+                    ui.close();
+                }
+            },
+        );
+        if shortcuts {
+            Popup::open_id(ui.ctx(), Id::new(SHORTCUTS_MENU));
+        }
+        menu(
+            &more,
+            false,
+            SHORTCUTS_MENU,
+            RectAlign::BOTTOM_END,
+            330.,
+            |ui| {
+                ui.label(RichText::new("Keyboard shortcuts").size(16.).color(WHITE));
+                ui.add_space(4.);
+                Grid::new("shortcut_list")
+                    .spacing([16., 6.])
+                    .show(ui, |ui| {
+                        for (keys, action) in SHORTCUTS {
+                            Frame::new()
+                                .fill(BG)
+                                .corner_radius(4)
+                                .inner_margin(Margin::symmetric(8, 3))
+                                .show(ui, |ui| ui.label(RichText::new(keys).color(MINT)));
+                            ui.label(RichText::new(action).color(WHITE));
+                            ui.end_row();
+                        }
+                    });
+            },
+        );
+    }
+
+    fn position(&self, ui: &mut Ui, s: &Song, bar: usize, width: f32, full: bool) {
+        let (r, res) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::hover());
+        let font = FontId::proportional(15.);
+        let now = time(self.clock.t);
+        let total = time(s.duration);
+        if !full {
+            ui.painter()
+                .text(r.center(), Align2::CENTER_CENTER, &now, font, WHITE);
+            res.on_hover_text(format!("Bar {bar}, {now} / {total}"));
+            return;
+        }
+        let clock = ui.painter().text(
+            r.right_center() - vec2(6., 0.),
+            Align2::RIGHT_CENTER,
+            format!("{now} / {total}"),
+            font.clone(),
+            WHITE,
+        );
+        ui.painter().text(
+            clock.left_center() - vec2(14., 0.),
+            Align2::RIGHT_CENTER,
+            format!("Bar {bar}"),
+            font,
+            GOLD,
+        );
+    }
+
+    fn song_map(&mut self, ui: &mut Ui, s: &Song) {
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.), Sense::hover());
+        let map = Rect::from_min_size(row.min, vec2(row.width(), 30.));
+        let strip = Rect::from_min_size(map.left_bottom(), vec2(map.width(), 20.));
+        self.section_lane(ui, s, map);
+
+        let res = ui.interact(strip, ui.id().with("progress"), Sense::click_and_drag());
+        let head = strip.left() + strip.width() * (self.clock.t / s.duration) as f32;
+        let y = strip.center().y;
+        let track = Rect::from_x_y_ranges(strip.x_range(), y - 2.0..=y + 2.0);
+        ui.painter().rect_filled(track, 2., GRID);
+        ui.painter().rect_filled(track.with_max_x(head), 2., MINT);
+        ui.painter().circle_filled(pos2(head, y), 6., WHITE);
+        self.scrub(&res, false);
+    }
+
+    fn section_lane(&mut self, ui: &mut Ui, s: &Song, r: Rect) {
+        let res = ui.interact(r, ui.id().with("sections"), Sense::click_and_drag());
+        let x = |t: f64| r.left() + r.width() * (t / s.duration) as f32;
+        let right = |bar| x(s.bar(bar)) - if bar < s.bars() { 2. } else { 0. };
+        let bar_at = |pos: Pos2| {
+            let t = f64::from((pos.x - r.left()) / r.width()) * s.duration;
+            (s.beat(t).max(0.) as usize / s.beats_per_bar + 1).min(s.bars())
+        };
+        let section_at = |pos| s.sections.partition_point(|e| e.0 <= bar_at(pos)) - 1;
+        let edge_at = |app: &Self, pos: Pos2| {
+            let near = |bar| app.repeat && (x(s.bar(bar)) - pos.x).abs() < 7.;
+            if near(app.b) {
+                Some(MapDrag::End)
+            } else if near(app.a - 1) {
+                Some(MapDrag::Start)
+            } else {
+                None
+            }
+        };
+        if res.drag_started_by(PointerButton::Primary)
+            && let Some(pos) = ui.input(|i| i.pointer.press_origin())
+        {
+            self.map_drag = Some(edge_at(self, pos).unwrap_or(MapDrag::New(bar_at(pos))));
+        }
+        if let (Some(drag), Some(pos)) = (self.map_drag, res.interact_pointer_pos()) {
+            let bar = bar_at(pos);
+            match drag {
+                MapDrag::New(first) => (self.a, self.b) = (first.min(bar), first.max(bar)),
+                MapDrag::Start => self.a = bar.min(self.b),
+                MapDrag::End => self.b = bar.max(self.a),
+            }
+        }
+        if res.drag_stopped() && self.map_drag.take().is_some() {
+            self.start_loop();
+        }
+        if res.clicked()
+            && let Some(pos) = res.interact_pointer_pos()
+        {
+            self.seek(s.bar(s.sections[section_at(pos)].0 - 1));
+        }
+
+        let p = ui.painter();
+        let current = s.section(self.clock.t);
+        for (i, (_, name)) in s.sections.iter().enumerate() {
+            let (first, last) = section_bars(s, i);
+            let block = Rect::from_x_y_ranges(x(s.bar(first - 1))..=right(last), r.y_range());
+            let (fill, ink) = if i == current {
+                (SECTION_NOW, WHITE)
+            } else {
+                (SECTION, GREY)
+            };
+            p.rect_filled(block, 4., fill);
+            if block.width() >= 40. {
+                let name = WidgetText::from(RichText::new(name).size(13.).color(ink)).into_galley(
+                    ui,
+                    Some(TextWrapMode::Truncate),
+                    block.width() - 10.,
+                    FontId::proportional(13.),
+                );
+                p.galley(
+                    pos2(block.left() + 5., block.center().y - name.size().y / 2.),
+                    name,
+                    ink,
+                );
+            }
+        }
+        if self.repeat || self.map_drag.is_some() {
+            let range = Rect::from_x_y_ranges(
+                x(s.bar(self.a - 1))..=right(self.b),
+                r.top()..=r.bottom() + 4.,
+            );
+            p.rect_filled(range, 3., GOLD.gamma_multiply(0.18));
+            p.rect_filled(range.with_min_y(range.bottom() - 5.), 2., GOLD);
+            for left in [range.left(), range.right() - 5.] {
+                p.rect_filled(
+                    Rect::from_min_size(pos2(left, range.bottom() - 14.), vec2(5., 14.)),
+                    2.,
+                    GOLD,
+                );
+            }
+        }
+        if let Some(pos) = res.hover_pos() {
+            let on_edge = edge_at(self, pos).is_some();
+            let (first, last) = section_bars(s, section_at(pos));
+            let name = &s.sections[section_at(pos)].1;
+            res.on_hover_cursor(if on_edge {
+                CursorIcon::ResizeHorizontal
+            } else {
+                CursorIcon::PointingHand
+            })
+            .on_hover_text_at_pointer(if on_edge {
+                "Drag to adjust the loop".to_owned()
+            } else {
+                format!("{name}, bars {first}–{last}\nDrag to loop")
+            });
+        }
+    }
+
+    pub fn notices(&mut self, ctx: &Context) {
+        let exporting = self
+            .export
+            .as_ref()
+            .map(|(_, path)| format!("Exporting {}", super::export_name(path)));
+        if exporting.is_none() && self.message.is_empty() && self.error.is_empty() {
+            return;
+        }
+        Area::new(Id::new("notices"))
+            .anchor(Align2::LEFT_BOTTOM, vec2(12., -12.))
+            .show(ctx, |ui| {
+                if let Some(text) = exporting {
+                    menu_frame().show(ui, |ui| ui.label(RichText::new(text).color(WHITE)));
+                }
+                for (text, color) in [(&mut self.message, MINT), (&mut self.error, GOLD)] {
+                    if text.is_empty() {
+                        continue;
+                    }
+                    menu_frame().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(color, text.as_str());
+                            if ui.button("Dismiss").clicked() {
+                                text.clear();
+                            }
+                        });
+                    });
+                }
+            });
+    }
+}

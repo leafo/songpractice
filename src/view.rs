@@ -9,7 +9,7 @@ pub const GOLD: Color32 = Color32::from_rgb(255, 202, 112);
 pub const WHITE: Color32 = Color32::from_rgb(247, 245, 237);
 pub const GREY: Color32 = Color32::from_rgb(168, 186, 201);
 const PANEL: Color32 = Color32::from_rgb(25, 40, 57);
-const GRID: Color32 = Color32::from_rgb(46, 64, 83);
+pub const GRID: Color32 = Color32::from_rgb(46, 64, 83);
 const BLUE: Color32 = Color32::from_rgb(136, 183, 238);
 const HEAD: f32 = 360.;
 const BEAT_WIDTH: f32 = 76.;
@@ -159,6 +159,11 @@ fn lyric_display(lines: &[Line], t: f64) -> (usize, bool) {
         line.times[0] - t < 4.5 || (idx > 0 && preview_next(&lines[idx - 1], line))
     });
     (idx, show)
+}
+
+// Beats into the count-in. Negative while waiting for the first click.
+pub fn count_beat(s: &Song, clock: Clock) -> f64 {
+    (1. - (clock.remaining + s.lead(clock.t)) / s.count(clock.t)) * s.beats_per_bar as f64
 }
 
 pub enum CountInMotion {
@@ -379,9 +384,8 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, motion: Cou
         ));
     }
     if counting {
-        let step = ((1. - (clock.remaining + s.lead(t)) / s.count(t)) * meter as f64)
-            .max(0.)
-            .floor() as usize;
+        let beat = count_beat(s, clock);
+        let step = beat.max(0.).floor() as usize;
         let dx = (580. / meter as f32).min(114.);
         v.fill(
             v.rect(
@@ -399,11 +403,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, motion: Cou
             v.fill(
                 v.rect(u - dx * 0.4, 354., dx * 0.8, 84.),
                 12.,
-                if k == step && clock.remaining + s.lead(t) <= s.count(t) {
-                    GOLD
-                } else {
-                    GRID
-                },
+                if k == step && beat >= 0. { GOLD } else { GRID },
             );
             v.txt(
                 u,
