@@ -353,6 +353,15 @@ impl App {
                         }
                     });
             });
+            if ui.button("Loop section").clicked() {
+                self.a = s.sections[active].0;
+                self.b = s
+                    .sections
+                    .get(active + 1)
+                    .map_or(s.grid.len().div_ceil(s.beats_per_bar), |x| x.0 - 1);
+                self.repeat = false;
+                self.toggle_loop()
+            }
             if ui.button("Mixer").on_hover_text("F2").clicked() {
                 self.show_mixer = true;
             }
@@ -362,15 +371,6 @@ impl App {
                 .changed()
             {
                 self.mix.toggle_chords_only();
-            }
-            if ui.button("Loop section").clicked() {
-                self.a = s.sections[active].0;
-                self.b = s
-                    .sections
-                    .get(active + 1)
-                    .map_or(s.grid.len().div_ceil(s.beats_per_bar), |x| x.0 - 1);
-                self.repeat = false;
-                self.toggle_loop()
             }
             if ui
                 .add_enabled(
