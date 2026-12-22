@@ -22,7 +22,7 @@ This measures decoded duration, resolves the relative audio path and writes `son
 - Mark section boundaries, pickups, pauses, vocal entrances and instrumental passages. Measure the first downbeat, count beats per bar and tap out the changing pulse. Check rhythm and bass attacks against the grid throughout. Waveforms, onset detection and spectra can help verify what you hear.
 - Use original recording seconds throughout, including leading silence. The app adds the count-in. Preserve natural tempo drift by anchoring individual beats. Interpolate between close anchors, then check the result against the recording. Listen across transitions where a missed beat would shift every later bar.
 - Identify the sounding key and chords by ear. Check bass movement against the upper notes, especially major versus minor thirds, passing tones and inversions. Use playable standard-tuning guitar shapes. State any significant simplifications, unusual tuning or capo assumptions.
-- The current UI labels every key major, uses a constant quarter-note meter and places chord changes on whole beats. Flag incompatible arrangements explicitly. Avoid silently changing the key or inventing beats to make a song fit.
+- The current UI labels every key major, uses a constant meter and places chord changes on whole grid beats. For 6/8, set `beats_per_bar` to 6 and `beat_unit` to 8. Enter six eighth-note times per full bar and check for six count-in clicks. Flag incompatible arrangements explicitly. Avoid silently changing the key or inventing beats to make a song fit.
 
 ## 3. Encode the arrangement
 
@@ -72,7 +72,8 @@ Copy [honey.json](songs/honey.json) or [weather.json](songs/weather.json) into a
 | title, artist, key | Display names and major key root |
 | audio | Path relative to the JSON file |
 | duration | Recording length in seconds |
-| beats_per_bar | Quarter notes per bar, constant for the song |
+| beats_per_bar | Meter numerator, constant for the song |
+| beat_unit | Optional meter denominator, 4 (default) or 8. Each grid entry represents one such note. |
 | beats | One array of beat start times per bar. Only the last may be partial. The player interpolates between beats. |
 | sections | Ordered pairs of first bar and section label, beginning at bar 1 |
 | chords | Ordered triples of bar, beat and symbol, starting at bar 1 beat 1. Each lasts until the next change. |

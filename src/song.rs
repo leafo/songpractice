@@ -10,6 +10,10 @@ pub struct Line {
     pub words: Vec<String>,
     pub times: Vec<f64>,
 }
+fn quarter_note() -> u8 {
+    4
+}
+
 #[derive(Deserialize)]
 pub struct Song {
     #[serde(skip)]
@@ -21,6 +25,8 @@ pub struct Song {
     pub key: String,
     pub duration: f64,
     pub beats_per_bar: usize,
+    #[serde(default = "quarter_note")]
+    pub beat_unit: u8,
     pub shapes: HashMap<String, String>,
     pub sections: Vec<(usize, String)>,
     pub chords: Vec<(usize, usize, String)>,
@@ -41,7 +47,7 @@ impl Song {
         s.audio = path.parent().unwrap().join(&s.audio);
         let b = s.beats_per_bar;
         ensure!(
-            s.version == 1 && (2..=12).contains(&b),
+            s.version == 1 && (2..=12).contains(&b) && matches!(s.beat_unit, 4 | 8),
             "Unsupported format or meter"
         );
         ensure!(
@@ -178,9 +184,17 @@ mod tests {
     }
 
     #[test]
+    fn eighth_note_meter() {
+        let song = Song::load(Path::new("songs/neutral-milk-hotel-aeroplane.json")).unwrap();
+        assert_eq!((song.beats_per_bar, song.beat_unit), (6, 8));
+        assert!((song.count(0.) - (song.time(6.) - song.time(0.))).abs() < 1e-5);
+    }
+
+    #[test]
     fn transcriptions() {
         for f in ["songs/honey.json", "songs/weather.json"] {
             let s = Song::load(Path::new(f)).unwrap();
+            assert_eq!(s.beat_unit, 4);
             for i in -40..(s.grid.len() as i32 + 1) * 10 {
                 let k = i as f64 / 10.;
                 assert!((s.beat(s.time(k)) - k).abs() < 1e-8);

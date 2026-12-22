@@ -232,7 +232,10 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, motion: Cou
         1240.,
         89.,
         Align2::RIGHT_CENTER,
-        &format!("{} major    /    {}/4", s.key, s.beats_per_bar),
+        &format!(
+            "{} major    /    {}/{}",
+            s.key, s.beats_per_bar, s.beat_unit
+        ),
         18.,
         GREY,
     );

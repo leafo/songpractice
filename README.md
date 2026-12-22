@@ -4,7 +4,11 @@
 
 A karaoke-style tool I'm making to practice guitar. It shows chords, lyrics, and vocal notes in sync with a recording.
 
-Run `cargo run --locked` from the repository root. 
+Run `cargo run --locked` from the repository root.
+
+## Adding songs
+
+See the [transcription guide](TRANSCRIBING.md#song-format-v1) for the editable JSON format. In 6/8, set `beats_per_bar` to 6 and `beat_unit` to 8. The metronome and count-in follow the six eighth notes. Older charts default to quarter notes.
 
 ## Hotkeys
 

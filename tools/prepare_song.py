@@ -59,7 +59,7 @@ def main():
     tags, duration = probe(audio)
     song = dict(version=1, title=tags.get("title", audio.stem), artist=tags.get("artist", ""),
                 audio=os.path.relpath(audio, target.parent), duration=duration,
-                key="", beats_per_bar=None, shapes={}, sections=[], chords=[], beats=[],
+                key="", beats_per_bar=None, beat_unit=4, shapes={}, sections=[], chords=[], beats=[],
                 lyrics=[], notes=[])
     with draft.open("x", encoding="utf-8") as handle:
         json.dump(song, handle, ensure_ascii=False, indent=2)
