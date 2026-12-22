@@ -1,11 +1,13 @@
 mod audio;
 mod export;
+mod mixer;
 mod song;
 mod synth;
 mod view;
 use anyhow::{Context as _, Result, ensure};
 use audio::{Audio, Clock, Play};
 use eframe::egui::*;
+use mixer::Mixer;
 use song::Song;
 use std::{path::PathBuf, sync::Arc};
 use view::{BG, GOLD, GREY, MINT, WHITE};
@@ -111,8 +113,8 @@ struct App {
     clock: Clock,
     playing: bool,
     show_shortcuts: bool,
-    count: bool,
-    chords_only: bool,
+    show_mixer: bool,
+    mix: Mixer,
     speed: u32,
     zoom: f32,
     repeat: bool,
@@ -134,8 +136,8 @@ impl App {
             clock: Clock::default(),
             playing: false,
             show_shortcuts: false,
-            count: true,
-            chords_only: false,
+            show_mixer: false,
+            mix: Mixer::default(),
             speed: 100,
             zoom: 1.,
             repeat: false,
@@ -166,13 +168,13 @@ impl App {
         };
         self.error.clear();
         self.playing = true;
+        self.audio.set_levels(self.mix.levels());
         self.audio.send(Some(Play {
             song: s,
             start,
             count,
             speed: self.speed as f64 / 100.,
             repeat: self.playback_loop(start),
-            chords_only: self.chords_only,
         }));
     }
     fn pause(&mut self) {
@@ -183,11 +185,11 @@ impl App {
     fn play_pause(&mut self, ctrl: bool) {
         if ctrl && self.repeat {
             self.clock.t = self.songs[self.index].bar(self.a - 1);
-            self.play(self.count)
+            self.play(self.mix.count.enabled)
         } else if self.playing {
             self.pause()
         } else {
-            self.play(self.count)
+            self.play(self.mix.count.enabled)
         }
     }
     fn seek(&mut self, t: f64) {
@@ -271,10 +273,10 @@ impl App {
             self.play_pause(false)
         }
         if key(Key::C) {
-            self.chords_only = !self.chords_only;
+            self.mix.toggle_chords_only();
         }
         if key(Key::M) {
-            self.audio.set_metronome(!self.audio.metronome());
+            self.mix.metronome.enabled = !self.mix.metronome.enabled;
         }
         if key(Key::L) {
             self.toggle_loop()
@@ -306,8 +308,8 @@ impl App {
         let active = s.section(self.clock.t);
         let bar = (s.beat(self.clock.t).max(0.) as usize / s.beats_per_bar + 1)
             .min(s.grid.len().div_ceil(s.beats_per_bar));
-        let old_source = (self.speed, self.chords_only);
-        if !self.show_shortcuts && !ui.ctx().egui_wants_keyboard_input() {
+        let old_speed = self.speed;
+        if !self.show_shortcuts && !self.show_mixer && !ui.ctx().egui_wants_keyboard_input() {
             self.handle_shortcuts(ui, &s, bar);
         }
         ui.spacing_mut().interact_size.y = 32.;
@@ -348,8 +350,16 @@ impl App {
                         }
                     });
             });
-            ui.checkbox(&mut self.chords_only, "Chords only")
-                .on_hover_text("C · Play synthesized chords instead of the recording");
+            if ui.button("Mixer").on_hover_text("F2").clicked() {
+                self.show_mixer = true;
+            }
+            if ui
+                .checkbox(&mut self.mix.chords_only(), "Chords only")
+                .on_hover_text("C · Isolate synth chords or restore the previous mix")
+                .changed()
+            {
+                self.mix.toggle_chords_only();
+            }
             if ui.button("Loop section").clicked() {
                 self.a = s.sections[active].0;
                 self.b = s
@@ -408,15 +418,9 @@ impl App {
             if ui.button("Restart").on_hover_text("Home").clicked() {
                 self.seek(0.)
             }
-            ui.checkbox(&mut self.count, "Count-in");
-            let mut metronome = self.audio.metronome();
-            if ui
-                .checkbox(&mut metronome, "Metronome")
-                .on_hover_text("M")
-                .changed()
-            {
-                self.audio.set_metronome(metronome);
-            }
+            ui.checkbox(&mut self.mix.count.enabled, "Count-in");
+            ui.checkbox(&mut self.mix.metronome.enabled, "Metronome")
+                .on_hover_text("M");
             ui.separator();
             if ui.button("−5").clicked() {
                 self.speed = (self.speed - 5).max(40)
@@ -463,7 +467,7 @@ impl App {
                 ui.label(RichText::new(format!("Bar {bar}")).color(GOLD));
             });
         });
-        if old_source != (self.speed, self.chords_only) && self.playing {
+        if old_speed != self.speed && self.playing {
             self.play(self.clock.remaining > 0.)
         }
         let (r, res) =
@@ -547,7 +551,16 @@ impl App {
                 })
             })
         };
-        if pressed(Key::F1) {
+        let old_mix = self.mix;
+        if pressed(Key::F2) && !self.show_shortcuts {
+            self.show_mixer = !self.show_mixer;
+        } else if self.show_mixer {
+            if !ui.ctx().egui_wants_keyboard_input()
+                && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space))
+            {
+                self.play_pause(false);
+            }
+        } else if pressed(Key::F1) {
             self.show_shortcuts = !self.show_shortcuts;
         } else if pressed(Key::Escape) && !self.show_shortcuts && !Popup::is_any_open(ui.ctx()) {
             // A drag can have paused the audio temporarily. Don't resume on release.
@@ -606,6 +619,19 @@ impl App {
             });
         if self.show_shortcuts {
             self.shortcut_modal(ui);
+        } else if self.show_mixer {
+            let modal = Modal::new(Id::new("mixer"))
+                .frame(Frame::popup(ui.style()).inner_margin(20))
+                .show(ui.ctx(), |ui| self.mix.show(ui, self.playing));
+            if modal.inner {
+                self.play_pause(false);
+            }
+            if modal.should_close() {
+                self.show_mixer = false;
+            }
+        }
+        if self.mix != old_mix {
+            self.audio.set_levels(self.mix.levels());
         }
     }
     fn shortcut_modal(&mut self, ui: &Ui) {
@@ -637,6 +663,7 @@ impl App {
                             ("↑  /  ↓", "Speed up / slow down by 5%"),
                             ("F", "Toggle fullscreen"),
                             ("F1", "Show or hide shortcuts"),
+                            ("F2", "Show or hide mixer"),
                         ] {
                             Frame::new()
                                 .fill(BG)
@@ -762,6 +789,73 @@ mod tests {
         }
     }
     #[test]
+    fn mixer_controls_playback_and_resets_the_mix() {
+        let mut app = App::new(library().unwrap());
+        app.audio = Audio::disconnected();
+        let ctx = Context::default();
+        view::setup(&ctx);
+        let frame = |app: &mut App, events| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960., 680.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.panel(ui),
+            );
+            output.textures_delta.clear();
+            output.shapes
+        };
+        let key = |key| {
+            [true, false]
+                .map(|pressed| Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                })
+                .to_vec()
+        };
+        frame(&mut app, key(Key::F2));
+        assert!(app.show_mixer);
+        frame(&mut app, key(Key::Space));
+        assert!(app.playing);
+        let shapes = frame(&mut app, key(Key::L));
+        assert!(!app.repeat);
+        let click = |app: &mut App, label: &str| {
+            let pos = shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            for pressed in [true, false] {
+                frame(
+                    app,
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: PointerButton::Primary,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        click(&mut app, "Synth chords");
+        assert!(app.mix.chords.enabled && app.mix.recording.enabled);
+        click(&mut app, "Reset mix");
+        assert!(app.mix == Mixer::default());
+        frame(&mut app, key(Key::Escape));
+        assert!(app.playing && !app.show_mixer);
+    }
+    #[test]
     fn shortcut_modal_blocks_player_keys_and_closes_with_escape_or_f1() {
         let mut app = App::new(library().unwrap());
         app.audio = Audio::disconnected();
@@ -834,9 +928,9 @@ mod tests {
             });
             ctx.run_ui(input, |ui| app.panel(ui)).textures_delta.clear();
         };
-        assert!(!app.chords_only);
+        assert!(!app.mix.chords_only());
         key(&mut app, Key::C);
-        assert!(app.chords_only && !app.playing);
+        assert!(app.mix.chords_only() && !app.playing);
         key(&mut app, Key::ArrowDown);
         assert_eq!(app.speed, 95);
         key(&mut app, Key::ArrowRight);
@@ -847,10 +941,10 @@ mod tests {
         app.audio = Audio::disconnected();
         app.play(true);
         assert!(app.clock.remaining > 0.);
-        assert!(!app.audio.metronome());
+        assert!(!app.mix.metronome.enabled);
         let remaining = app.clock.remaining;
         key(&mut app, Key::M);
-        assert!(app.audio.metronome() && app.playing && app.count);
+        assert!(app.mix.metronome.enabled && app.playing && app.mix.count.enabled);
         assert_eq!(app.clock.remaining, remaining);
         key(&mut app, Key::Escape);
         assert!(!app.playing);
@@ -893,7 +987,7 @@ mod tests {
         app.repeat = true;
         let start = app.songs[0].bar(2);
         for count in [true, false] {
-            app.count = count;
+            app.mix.count.enabled = count;
             app.seek(app.songs[0].bar(7));
             let input = RawInput {
                 events: vec![Event::Key {

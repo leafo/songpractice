@@ -1,14 +1,14 @@
-use crate::{song::Song, synth::Synth};
+use crate::{
+    mixer::{Levels, Mixer},
+    song::Song,
+    synth::Synth,
+};
 use anyhow::{Result, anyhow, ensure};
 use std::{
     ffi::c_void,
     path::Path,
     process::Command,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
 pub const RATE: usize = 44100;
@@ -164,7 +164,6 @@ pub struct Play {
     pub start: f64,
     pub speed: f64,
     pub count: bool,
-    pub chords_only: bool,
     pub repeat: Option<(f64, f64)>,
 }
 #[derive(Default, Clone, Copy)]
@@ -174,7 +173,7 @@ pub struct Clock {
     pub done: bool,
 }
 pub struct Audio {
-    metronome: Arc<AtomicBool>,
+    levels: Arc<Mutex<Levels>>,
     tx: mpsc::Sender<(u64, Option<Play>)>,
     rx: mpsc::Receiver<(u64, Result<Clock>)>,
     id: u64,
@@ -183,7 +182,7 @@ impl Audio {
     #[cfg(test)]
     pub fn disconnected() -> Self {
         Self {
-            metronome: Arc::default(),
+            levels: Arc::default(),
             tx: mpsc::channel().0,
             rx: mpsc::channel().1,
             id: 0,
@@ -193,14 +192,14 @@ impl Audio {
     pub fn new() -> Self {
         let (tx, cmd) = mpsc::channel();
         let (status, rx) = mpsc::channel();
-        let metronome = Arc::new(AtomicBool::new(false));
-        let enabled = metronome.clone();
+        let levels = Arc::new(Mutex::new(Mixer::default().levels()));
+        let worker_levels = levels.clone();
         std::thread::spawn(move || {
             let mut cached = None;
             let mut next = cmd.recv();
             while let Ok((id, opt)) = next {
                 if let Some(play) = opt {
-                    match stream(&play, &mut cached, &cmd, &status, id, &enabled) {
+                    match stream(&play, &mut cached, &cmd, &status, id, &worker_levels) {
                         Ok(Some(msg)) => {
                             next = Ok(msg);
                             continue;
@@ -218,14 +217,11 @@ impl Audio {
             tx,
             rx,
             id: 0,
-            metronome,
+            levels,
         }
     }
-    pub fn metronome(&self) -> bool {
-        self.metronome.load(Ordering::Relaxed)
-    }
-    pub fn set_metronome(&self, on: bool) {
-        self.metronome.store(on, Ordering::Relaxed);
+    pub fn set_levels(&self, levels: Levels) {
+        *self.levels.lock().unwrap() = levels;
     }
     pub fn send(&mut self, p: Option<Play>) {
         self.id += 1;
@@ -240,25 +236,40 @@ impl Audio {
     }
 }
 type Msg = (u64, Option<Play>);
+// Ramp each gain over the first few milliseconds of a block to avoid clicks.
+fn gain(from: f32, to: f32, frame: usize) -> f32 {
+    from + (to - from) * (frame as f32 / 220.).min(1.)
+}
+
+fn add_track(out: &mut [f32], track: &[f32], from: f32, to: f32) {
+    for (i, (dst, sample)) in out.iter_mut().zip(track).enumerate() {
+        *dst += sample * gain(from, to, i / 2);
+    }
+}
+
+fn recording<'a>(
+    song: &Arc<Song>,
+    cached: &'a mut Option<(Arc<Song>, Vec<f32>)>,
+) -> Result<&'a [f32]> {
+    if !cached.as_ref().is_some_and(|(s, _)| Arc::ptr_eq(s, song)) {
+        *cached = Some((song.clone(), decode(&song.audio)?));
+    }
+    Ok(&cached.as_ref().unwrap().1)
+}
+
 fn stream(
     p: &Play,
     cached: &mut Option<(Arc<Song>, Vec<f32>)>,
     cmd: &mpsc::Receiver<Msg>,
     status: &mpsc::Sender<(u64, Result<Clock>)>,
     id: u64,
-    metronome: &AtomicBool,
+    levels: &Mutex<Levels>,
 ) -> Result<Option<Msg>> {
-    let data = if p.chords_only {
-        None
-    } else {
-        if !cached
-            .as_ref()
-            .is_some_and(|(s, _)| Arc::ptr_eq(s, &p.song))
-        {
-            *cached = Some((p.song.clone(), decode(&p.song.audio)?));
-        }
-        Some(&cached.as_ref().unwrap().1)
-    };
+    let mut previous = *levels.lock().unwrap();
+    if previous.recording > 0. {
+        recording(&p.song, cached)?;
+    }
+    let mut track = Vec::with_capacity(2048);
     let sdl = sdl2::init().map_err(|e| anyhow!(e))?;
     let audio = sdl.audio().map_err(|e| anyhow!(e))?;
     let spec = sdl2::audio::AudioSpecDesired {
@@ -284,21 +295,9 @@ fn stream(
     let mut out = Vec::with_capacity(2048);
     let mut running = false;
     loop {
-        let synth = p.chords_only.then(|| Synth::new(&p.song, start, end, rate));
-        let src = if let Some(data) = data {
-            let sample = |t: f64| 2 * ((t * RATE as f64).round() as usize).min(data.len() / 2);
-            let src = &data[sample(start)..sample(end)];
-            ensure!(!src.is_empty(), "Empty playback range");
-            src
-        } else {
-            &[]
-        };
+        let synth = Synth::new(&p.song, start, end, rate);
         let len = frames(end - start).max(1);
-        let mut stretch = if !p.chords_only && p.speed != 1. {
-            Some(Stretch::new(p.speed)?)
-        } else {
-            None
-        };
+        let mut stretch = None;
         let mut cursor = 0;
         let mut produced = 0;
         loop {
@@ -337,24 +336,49 @@ fn stream(
                 continue;
             }
             out.clear();
+            let mix = *levels.lock().unwrap();
             if pre < intro.len() {
                 let z = (pre + 2048).min(intro.len());
-                out.extend_from_slice(&intro[pre..z]);
+                out.resize(z - pre, 0.);
+                add_track(&mut out, &intro[pre..z], previous.count, mix.count);
                 pre = z;
             } else {
-                if let Some(synth) = &synth {
-                    out.resize(2 * (len - produced).min(1024), 0.);
-                    synth.render(produced, &mut out);
-                } else if let Some(st) = &mut stretch {
-                    st.block(src, &mut cursor, &mut out)
-                } else {
-                    let i = (produced * 2).min(src.len());
-                    out.extend_from_slice(&src[i..(i + 2048).min(src.len())]);
-                    if out.is_empty() {
-                        out.resize(2, 0.)
+                if mix.recording > 0. || previous.recording > 0. {
+                    let data = recording(&p.song, cached)?;
+                    let sample =
+                        |t: f64| 2 * ((t * RATE as f64).round() as usize).min(data.len() / 2);
+                    let src = &data[sample(start)..sample(end)];
+                    ensure!(!src.is_empty(), "Empty playback range");
+                    if p.speed != 1. {
+                        if stretch.is_none() {
+                            cursor =
+                                ((produced as f64 * p.speed).round() as usize).min(src.len() / 2);
+                            stretch = Some(Stretch::new(p.speed)?);
+                        }
+                        stretch.as_mut().unwrap().block(src, &mut cursor, &mut out);
+                        if out.is_empty() {
+                            continue;
+                        }
+                    } else {
+                        let i = (produced * 2).min(src.len());
+                        out.extend_from_slice(&src[i..(i + 2048).min(src.len())]);
+                        if out.is_empty() {
+                            out.resize(2, 0.)
+                        }
                     }
+                    out.truncate(2 * (len - produced));
+                    for (i, sample) in out.iter_mut().enumerate() {
+                        *sample *= gain(previous.recording, mix.recording, i / 2);
+                    }
+                } else {
+                    stretch = None;
+                    out.resize(2 * (len - produced).min(1024), 0.);
                 }
-                out.truncate(2 * (len - produced));
+                if mix.chords > 0. || previous.chords > 0. {
+                    track.resize(out.len(), 0.);
+                    synth.render(produced, &mut track);
+                    add_track(&mut out, &track, previous.chords, mix.chords);
+                }
                 if p.repeat.is_some() {
                     for (i, pair) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                         let gain = (produced + i).min(len - produced - i).min(128) as f32 / 128.;
@@ -363,10 +387,17 @@ fn stream(
                         }
                     }
                 }
-                if metronome.load(Ordering::Relaxed) {
-                    mix_metronome(&p.song, start, rate, produced, &mut out);
+                if mix.metronome > 0. || previous.metronome > 0. {
+                    track.resize(out.len(), 0.);
+                    track.fill(0.);
+                    mix_metronome(&p.song, start, rate, produced, &mut track);
+                    add_track(&mut out, &track, previous.metronome, mix.metronome);
                 }
                 produced += out.len() / 2;
+            }
+            previous = mix;
+            for sample in &mut out {
+                *sample = sample.clamp(-1., 1.);
             }
             if !out.is_empty() {
                 queue.queue_audio(&out).map_err(|e| anyhow!(e))?;
@@ -379,6 +410,18 @@ fn stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn live_mix_ramps_both_channels_together() {
+        let mut out = vec![0.25; 2048];
+        add_track(&mut out, &[0.5; 2048], 0., 0.5);
+        assert_eq!(out[0], 0.25);
+        assert_eq!(out[220], 0.375);
+        assert_eq!(out[440], 0.5);
+        assert!(out.as_chunks::<2>().0.iter().all(|pair| pair[0] == pair[1]));
+        add_track(&mut out, &[0.5; 2048], 0.5, 0.);
+        assert!(out.iter().all(|&s| (s - 0.5).abs() < 1e-6));
+    }
+
     #[test]
     fn metronome_tracks_chart_beats_across_blocks_and_restarts() {
         let song = Song::load(Path::new("songs/honey.json")).unwrap();
@@ -444,16 +487,21 @@ mod tests {
         // The synth must work without decoding or mixing any recording.
         let mut chart = Song::load(Path::new("songs/honey.json")).unwrap();
         chart.audio = "missing-recording.mp3".into();
+        let mut mixer = Mixer::default();
+        mixer.toggle_chords_only();
+        audio.set_levels(mixer.levels());
         audio.send(Some(Play {
             song: Arc::new(chart),
             start: 1.2,
             speed: 0.75,
             count: false,
-            chords_only: true,
             repeat: Some((1., 1.6)),
         }));
         wait(&audio, &|c| c.t > 1.4);
         wait(&audio, &|c| (1.0..1.15).contains(&c.t));
+        audio.send(None);
+        mixer.toggle_chords_only();
+        audio.set_levels(mixer.levels());
         for file in ["songs/honey.json", "songs/weather.json"] {
             let song = Arc::new(Song::load(Path::new(file)).unwrap());
             let mut p = Play {
@@ -461,7 +509,6 @@ mod tests {
                 start: 0.,
                 speed: 1.,
                 count: true,
-                chords_only: false,
                 repeat: None,
             };
             audio.send(Some(p.clone()));
@@ -473,13 +520,16 @@ mod tests {
             p.speed = 0.75;
             audio.send(Some(p.clone()));
             wait(&audio, &|c| c.t < 16.);
-            audio.set_metronome(true);
+            mixer.metronome.enabled = true;
+            mixer.chords.enabled = true;
+            audio.set_levels(mixer.levels());
             wait(&audio, &|c| c.t > 16.4);
             wait(&audio, &|c| {
                 assert!(c.t >= 16., "loop repeated the lead-in");
                 c.t < 16.14
             });
-            audio.set_metronome(false);
+            mixer = Mixer::default();
+            audio.set_levels(mixer.levels());
             audio.send(None);
             p.repeat = None;
             p.speed = 0.5;

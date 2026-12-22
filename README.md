@@ -27,13 +27,18 @@ Start before the loop to hear the lead-in once, then repeat just the selected ba
 | L | Toggle looping of the inclusive bar range. Seeking keeps the loop enabled. |
 | F | Toggle fullscreen |
 | F1 | Show or hide keyboard shortcuts. Esc also closes the reference. |
+| F2 | Open or close the practice mixer. Space plays or pauses while mixing. |
 | Progress strip | Click or drag to seek. Marks show section boundaries. |
 | Scrolling grid | Click to jump, or drag left to move forward and right to rewind. Playback pauses during a drag and resumes on release if it was playing. |
 | Bars | Drag each number or click to type |
 | Zoom | Change horizontal beat spacing |
 | Export MP4 | Save the full arrangement at normal speed with count-in and chapters under `exports/` |
 
-**Chords only** replaces the recording with a soft synth playing the notes in each standard-tuning guitar diagram. It sounds each chord change and repeats held chords on the first beat of each bar. Use Count-in and Metronome independently. Switching sources during playback restarts audio at the current position. MP4 exports still use the recording.
+**Mixer (F2)** lets you blend the recording and synth chords, set separate metronome and count-in levels, and control the overall volume with Master. Check a source to hear it. Unchecking it keeps the slider setting. To practice singing, try the recording at 25% and synth chords at 75%. Lower Master if a loud combination distorts.
+
+**Chords only (C)** isolates the synth accompaniment. Press C again to restore the previous source selection. The synth plays the notes in each standard-tuning guitar diagram at chord changes and repeats held chords on the first beat of each bar. Count-in and Metronome stay independent.
+
+Adjustments apply live and carry across songs until you quit or choose **Reset mix**. Esc closes the mixer without stopping playback. MP4 exports still use the original recording and count-in.
 
 When you play the recording, FFmpeg decodes it to stereo PCM on a worker thread. One decoded track stays in memory. Speed changes restart processing from the playback position and can produce a short interruption. The clock follows frames consumed from SDL's queue. Output-device and Bluetooth latency can still affect perceived sync.
 
