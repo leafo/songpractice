@@ -381,7 +381,7 @@ impl App {
         CentralPanel::default()
             .frame(Frame::new().fill(BG).inner_margin(12))
             .show(ui, |ui| {
-                let selected = self.toolbar(ui);
+                let selected = self.toolbar(ui, menu_open);
                 let (r, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
                 let bounds = r.shrink2(vec2(0., r.height() * 0.22));
                 let res = ui
@@ -696,6 +696,60 @@ mod tests {
         assert_eq!(drag(x(19), middle(24)), (24, 34, true));
         assert_eq!(drag(middle(50), middle(40)), (40, 50, true));
         assert_eq!(screen.app.clock.t, s.bar(39));
+    }
+    #[test]
+    fn right_clicking_a_section_offers_to_loop_it() {
+        let mut screen = Screen::new(vec2(1280., 850.));
+        let s = screen.app.songs[0].clone();
+        let verse = screen.find("Verse 2").unwrap().center();
+        let right_button = |pos, pressed| {
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: PointerButton::Secondary,
+                    modifiers: Modifiers::NONE,
+                },
+            ]
+        };
+        let moved = verse + vec2(300., 3.);
+        screen.frame(right_button(verse, true));
+        assert!(screen.find("Loop Verse 2").is_some());
+        screen.frame(vec![Event::PointerMoved(moved)]);
+        screen.frame(right_button(moved, false));
+        assert!(screen.find("Loop Verse 2").is_some());
+
+        let grid = pos2(700., 420.);
+        screen.frame(right_button(grid, true));
+        screen.frame(right_button(grid, false));
+        assert!(screen.find("Loop Verse 2").is_none());
+
+        // Clicks elsewhere on the map only close the menu.
+        let other = verse + vec2(400., 0.);
+        screen.frame(right_button(verse, true));
+        screen.frame(right_button(verse, false));
+        screen.frame(right_button(other, true));
+        screen.frame(right_button(other, false));
+        screen.frame(vec![]);
+        assert!(!Popup::is_any_open(&screen.ctx));
+        screen.frame(right_button(verse, true));
+        screen.frame(right_button(verse, false));
+        screen.click(other);
+        assert!(!Popup::is_any_open(&screen.ctx));
+        assert_eq!(screen.app.clock.t, 0.);
+
+        // A quick click can deliver both events in one frame.
+        let mut click = right_button(verse, true);
+        click.extend(right_button(verse, false));
+        screen.frame(click);
+        assert_eq!(screen.app.clock.t, 0.);
+        assert!(!screen.app.repeat);
+        screen.click_label("Loop Verse 2");
+        assert_eq!((screen.app.a, screen.app.b), (15, 26));
+        assert!(screen.app.repeat);
+        assert_eq!(screen.app.clock.t, s.bar(14));
+        assert!(screen.find("Loop Verse 2").is_none());
     }
     #[test]
     fn notices_leave_the_music_in_place() {

@@ -29,7 +29,7 @@ Start before the loop to hear the lead-in once, then repeat just the selected ba
 | F | Toggle fullscreen |
 | F1 | Show or hide keyboard shortcuts. |
 | F2 | Open or close the Sound menu. Other shortcuts keep working while a menu is open. |
-| Section map | Click a section to go to its start. Drag across bars to loop them, or drag a gold edge to adjust the loop. Hover for names that don't fit. |
+| Section map | Click a section to go to its start. Right-click it to loop the whole section. Drag across bars to loop them, or drag a gold edge to adjust the loop. Hover for names that don't fit. |
 | Progress strip | Click or drag to seek. |
 | Scrolling grid | Click to jump, or drag left to move forward and right to rewind. Playback pauses during a drag and resumes on release if it was playing. |
 | Loop menu | Set the exact bars, or loop the current section. Drag a number or click it to type. |

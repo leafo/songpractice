@@ -289,7 +289,7 @@ fn section_bars(s: &Song, i: usize) -> (usize, usize) {
 
 impl App {
     // Returns the chosen song so the caller can switch after the frame is drawn.
-    pub fn toolbar(&mut self, ui: &mut Ui) -> usize {
+    pub fn toolbar(&mut self, ui: &mut Ui, menu_open: bool) -> usize {
         let s = self.songs[self.index].clone();
         let bar = (s.beat(self.clock.t).max(0.) as usize / s.beats_per_bar + 1).min(s.bars());
         if !ui.ctx().egui_wants_keyboard_input() {
@@ -352,7 +352,7 @@ impl App {
             self.more_tools(ui);
         });
         ui.add_space(3.);
-        self.song_map(ui, &s);
+        self.song_map(ui, &s, menu_open);
         selected
     }
 
@@ -704,11 +704,11 @@ impl App {
         );
     }
 
-    fn song_map(&mut self, ui: &mut Ui, s: &Song) {
+    fn song_map(&mut self, ui: &mut Ui, s: &Song, menu_open: bool) {
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.), Sense::hover());
         let map = Rect::from_min_size(row.min, vec2(row.width(), 30.));
         let strip = Rect::from_min_size(map.left_bottom(), vec2(map.width(), 20.));
-        self.section_lane(ui, s, map);
+        self.section_lane(ui, s, map, menu_open);
 
         let res = ui.interact(strip, ui.id().with("progress"), Sense::click_and_drag());
         let head = strip.left() + strip.width() * (self.clock.t / s.duration) as f32;
@@ -720,7 +720,7 @@ impl App {
         self.scrub(&res, false);
     }
 
-    fn section_lane(&mut self, ui: &mut Ui, s: &Song, r: Rect) {
+    fn section_lane(&mut self, ui: &mut Ui, s: &Song, r: Rect, menu_open: bool) {
         let res = ui.interact(r, ui.id().with("sections"), Sense::click_and_drag());
         let x = |t: f64| r.left() + r.width() * (t / s.duration) as f32;
         let right = |bar| x(s.bar(bar)) - if bar < s.bars() { 2. } else { 0. };
@@ -755,11 +755,45 @@ impl App {
         if res.drag_stopped() && self.map_drag.take().is_some() {
             self.start_loop();
         }
+        // A click outside an open menu only closes it.
         if res.clicked()
+            && !menu_open
             && let Some(pos) = res.interact_pointer_pos()
         {
             self.seek(s.bar(s.sections[section_at(pos)].0 - 1));
         }
+        // egui opens context menus on release, and only if the pointer barely moved.
+        // Open on press instead, and keep the matching release from closing the menu.
+        let (pressed, released) = ui.input(|i| {
+            (
+                i.pointer.button_pressed(PointerButton::Secondary),
+                i.pointer.button_released(PointerButton::Secondary),
+            )
+        });
+        let open = (pressed || res.long_touched()).then(|| {
+            SetOpenCommand::Bool(!menu_open && (res.contains_pointer() || res.long_touched()))
+        });
+        let menu = Popup::context_menu(&res)
+            .open_memory(open)
+            .close_behavior(if released {
+                PopupCloseBehavior::IgnoreClicks
+            } else {
+                PopupCloseBehavior::CloseOnClick
+            })
+            .frame(menu_frame().inner_margin(5));
+        let menu_id = menu.get_id();
+        menu.show(|ui| {
+            // The menu stays with the section it was opened on while the pointer moves.
+            let Some(pos) = Popup::position_of_id(ui.ctx(), menu_id) else {
+                return;
+            };
+            let section = section_at(pos);
+            ui.set_width(170.);
+            if menu_item(ui, &format!("Loop {}", s.sections[section].1), "", true) {
+                (self.a, self.b) = section_bars(s, section);
+                self.start_loop();
+            }
+        });
 
         let p = ui.painter();
         let current = s.section(self.clock.t);
@@ -813,7 +847,7 @@ impl App {
             .on_hover_text_at_pointer(if on_edge {
                 "Drag to adjust the loop".to_owned()
             } else {
-                format!("{name}, bars {first}–{last}\nDrag to loop")
+                format!("{name}, bars {first}–{last}\nDrag to loop bars, right-click to loop the section")
             });
         }
     }
