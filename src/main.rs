@@ -518,20 +518,23 @@ impl eframe::App for App {
 }
 impl App {
     fn panel(&mut self, ui: &mut Ui) {
-        if ui.input(|i| {
-            i.events.iter().any(|event| {
-                matches!(
-                    event,
-                    Event::Key {
-                        key: Key::F1,
-                        pressed: true,
-                        repeat: false,
-                        ..
-                    }
-                )
+        let pressed = |key| {
+            ui.input(|i| {
+                i.events.iter().any(|event| {
+                    matches!(event,
+                        Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key
+                    )
+                })
             })
-        }) {
+        };
+        if pressed(Key::F1) {
             self.show_shortcuts = !self.show_shortcuts;
+        } else if pressed(Key::Escape) && !self.show_shortcuts && !Popup::is_any_open(ui.ctx()) {
+            // A drag can have paused the audio temporarily. Don't resume on release.
+            self.resume = false;
+            if self.playing {
+                self.pause();
+            }
         }
         CentralPanel::default()
             .frame(Frame::new().fill(BG).inner_margin(12))
@@ -604,6 +607,7 @@ impl App {
                     .show(ui, |ui| {
                         for (keys, action) in [
                             ("Space", "Play or pause"),
+                            ("Esc", "Stop playback or count-in"),
                             ("Ctrl + Space", "Play from loop start"),
                             ("L", "Toggle loop"),
                             ("←  /  →", "Previous / next bar"),
@@ -775,10 +779,19 @@ mod tests {
         }
         press(&mut app, Key::Escape);
         assert!(!app.show_shortcuts);
+        assert!(app.playing);
         press(&mut app, Key::F1);
         assert!(app.show_shortcuts);
         press(&mut app, Key::F1);
         assert!(!app.show_shortcuts);
+        app.repeat = true;
+        app.clock.t = 1.;
+        press(&mut app, Key::Escape);
+        assert!(!app.playing && app.repeat);
+        assert_eq!(app.clock.t, 1.);
+        app.resume = true;
+        press(&mut app, Key::Escape);
+        assert!(!app.resume && !app.playing);
     }
     #[test]
     fn keyboard_and_seek() {
@@ -806,6 +819,12 @@ mod tests {
         key(&mut app, Key::L);
         assert!(app.repeat);
         assert_eq!(app.clock.t, 0.);
+        app.audio = Audio::disconnected();
+        app.play(true);
+        assert!(app.clock.remaining > 0.);
+        key(&mut app, Key::Escape);
+        assert!(!app.playing);
+        assert_eq!(app.clock.remaining, 0.);
         app.seek(19.);
         assert!(app.repeat);
         key(&mut app, Key::L);

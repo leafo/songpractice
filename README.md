@@ -17,6 +17,7 @@ Start before the loop to hear the lead-in once, then repeat just the selected ba
 | Control | Action |
 | --- | --- |
 | Space | Play or pause. Disable Count-in for immediate starts. |
+| Esc | Stop playback or count-in in place. Open menus and the shortcut reference close first. |
 | Left / Right | Previous or next bar |
 | Up / Down | Change speed by five percentage points, 40–125% |
 | Home | Return to the start |
