@@ -54,6 +54,7 @@ impl Channel {
 pub struct Mixer {
     pub recording: Channel,
     pub chords: Channel,
+    pub melody: Channel,
     pub metronome: Channel,
     pub count: Channel,
     master: Channel,
@@ -73,6 +74,7 @@ impl Default for Mixer {
         Self {
             recording: on,
             chords: off,
+            melody: off,
             metronome: off,
             count: on,
             master: on,
@@ -86,6 +88,7 @@ impl Default for Mixer {
 pub struct Levels {
     pub recording: f32,
     pub chords: f32,
+    pub melody: f32,
     pub metronome: f32,
     pub count: f32,
 }
@@ -96,6 +99,7 @@ impl Mixer {
         Levels {
             recording: master * self.recording.gain(),
             chords: master * self.chords.gain(),
+            melody: master * self.melody.gain(),
             metronome: master * self.metronome.gain(),
             count: master * self.count.gain(),
         }
@@ -131,6 +135,7 @@ impl Mixer {
         ui.label(RichText::new("ACCOMPANIMENT").size(12.).color(MINT));
         self.recording.row(ui, "Recording");
         self.chords.row(ui, "Synth chords");
+        self.melody.row(ui, "Vocal melody");
         ui.separator();
         ui.label(RichText::new("TIMING").size(12.).color(MINT));
         self.metronome.row(ui, "Metronome");
@@ -168,6 +173,8 @@ mod tests {
         mix.chords.enabled = true;
         mix.recording.volume = 40;
         mix.chords.volume = 80;
+        mix.melody.enabled = true;
+        mix.melody.volume = 60;
         mix.master.volume = 50;
         mix.metronome.enabled = true;
         mix.metronome.volume = 30;
@@ -175,6 +182,7 @@ mod tests {
         mix.toggle_chords_only();
         assert_eq!(mix.levels().recording, 0.);
         assert_eq!(mix.levels().chords, 0.4);
+        assert_eq!(mix.levels().melody, 0.3);
         assert_eq!(mix.levels().metronome, 0.15);
         assert_eq!(mix.levels().count, 0.35);
         mix.toggle_chords_only();
@@ -186,10 +194,11 @@ mod tests {
             [
                 levels.recording,
                 levels.chords,
+                levels.melody,
                 levels.metronome,
                 levels.count
             ],
-            [0.; 4]
+            [0.; 5]
         );
         mix.master.enabled = true;
         assert_eq!(mix.levels().recording, 0.2);

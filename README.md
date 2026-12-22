@@ -23,6 +23,7 @@ Start before the loop to hear the lead-in once, then repeat just the selected ba
 | Home | Return to the start |
 | Ctrl+Space or Ctrl+click Play/Pause | Play from the start of the active loop, honoring Count-in. |
 | C | Toggle Chords only for singing practice. |
+| V | Toggle the synthesized vocal melody. |
 | M | Toggle the metronome during practice. It follows the chart’s beat times and accents the first beat of each bar. Count-in and video exports are independent. |
 | L | Toggle looping of the inclusive bar range. Seeking keeps the loop enabled. |
 | F | Toggle fullscreen |
@@ -36,7 +37,9 @@ Start before the loop to hear the lead-in once, then repeat just the selected ba
 
 **Mixer (F2)** lets you blend the recording and synth chords, set separate metronome and count-in levels, and control the overall volume with Master. Check a source to hear it. Unchecking it keeps the slider setting. To practice singing, try the recording at 25% and synth chords at 75%. Lower Master if a loud combination distorts.
 
-**Chords only (C)** isolates the synth accompaniment. Press C again to restore the previous source selection. The synth plays the notes in each standard-tuning guitar diagram at chord changes and repeats held chords on the first beat of each bar. Count-in and Metronome stay independent.
+**Vocal melody (V)** plays a steady synth tone for each note in the pitch guide. It starts off. For singing practice, press C then V to hear the chords and melody together. Press V again to sing the line unaided. For melody alone, turn off Recording and Synth chords in the mixer. The guide follows the stored note timings, including rests and changes within a word.
+
+**Chords only (C)** isolates the synth accompaniment. Press C again to restore the previous source selection. The synth plays the notes in each standard-tuning guitar diagram at chord changes and repeats held chords on the first beat of each bar. Vocal melody, Count-in and Metronome stay independent.
 
 Adjustments apply live and carry across songs until you quit or choose **Reset mix**. Esc closes the mixer without stopping playback. MP4 exports still use the original recording and count-in.
 

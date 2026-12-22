@@ -376,8 +376,13 @@ fn stream(
                 }
                 if mix.chords > 0. || previous.chords > 0. {
                     track.resize(out.len(), 0.);
-                    synth.render(produced, &mut track);
+                    synth.render_chords(produced, &mut track);
                     add_track(&mut out, &track, previous.chords, mix.chords);
+                }
+                if mix.melody > 0. || previous.melody > 0. {
+                    track.resize(out.len(), 0.);
+                    synth.render_melody(produced, &mut track);
+                    add_track(&mut out, &track, previous.melody, mix.melody);
                 }
                 if p.repeat.is_some() {
                     for (i, pair) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
@@ -522,6 +527,7 @@ mod tests {
             wait(&audio, &|c| c.t < 16.);
             mixer.metronome.enabled = true;
             mixer.chords.enabled = true;
+            mixer.melody.enabled = true;
             audio.set_levels(mixer.levels());
             wait(&audio, &|c| c.t > 16.4);
             wait(&audio, &|c| {

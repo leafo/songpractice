@@ -1,5 +1,9 @@
 use crate::{audio::RATE, song::Song};
 
+fn frequency(midi: u8) -> f32 {
+    440. * 2_f32.powf((midi as f32 - 69.) / 12.)
+}
+
 // Standard guitar tuning, low E through high E. Keep the bass and octave
 // doublings from the diagram, including inversions and partial chords.
 fn frequencies(shape: &str) -> Vec<f32> {
@@ -7,10 +11,7 @@ fn frequencies(shape: &str) -> Vec<f32> {
         .into_iter()
         .zip(shape.bytes())
         .filter(|&(_, fret)| fret != b'x')
-        .map(|(open, fret)| {
-            let midi = open + (fret - b'0') as i32;
-            440. * 2_f32.powf((midi - 69) as f32 / 12.)
-        })
+        .map(|(open, fret)| frequency(open + (fret - b'0')))
         .collect()
 }
 
@@ -19,7 +20,14 @@ struct Chord {
     notes: Vec<f32>,
 }
 
+struct Note {
+    start: usize,
+    end: usize,
+    hz: f32,
+}
+
 pub struct Synth {
+    melody: Vec<Note>,
     chords: Vec<Chord>,
     end: usize,
 }
@@ -48,13 +56,48 @@ impl Synth {
                 notes: frequencies(&song.shapes[name]),
             });
         }
+        let melody = song
+            .notes
+            .iter()
+            .filter(|&&(on, off, _)| on < end && off > start)
+            .map(|&(on, off, midi)| Note {
+                start: frame(on),
+                end: frame(off.min(end)),
+                hz: frequency(midi),
+            })
+            .collect();
         Self {
+            melody,
             chords,
             end: frame(end),
         }
     }
 
-    pub fn render(&self, offset: usize, out: &mut [f32]) {
+    pub fn render_melody(&self, offset: usize, out: &mut [f32]) {
+        out.fill(0.);
+        let frames = out.as_chunks_mut::<2>().0;
+        let limit = offset + frames.len();
+        for note in &self.melody {
+            let from = note.start.max(offset);
+            let to = note.end.min(limit);
+            if from >= to {
+                continue;
+            }
+            for (i, pair) in frames[from - offset..to - offset].iter_mut().enumerate() {
+                // Hold a steady pitch with a soft attack and release at each note edge.
+                let t = (from + i - note.start) as f32 / RATE as f32;
+                let left = (note.end - from - i) as f32 / RATE as f32;
+                let envelope = (t / 0.012).min(left / 0.025).min(1.);
+                let phase = std::f32::consts::TAU * note.hz * t;
+                let tone = 0.24 * envelope * (phase.sin() + 0.15 * (3. * phase).sin());
+                for v in pair {
+                    *v += tone;
+                }
+            }
+        }
+    }
+
+    pub fn render_chords(&self, offset: usize, out: &mut [f32]) {
         out.fill(0.);
         let frames = out.as_chunks_mut::<2>().0;
         let first = self
@@ -103,6 +146,33 @@ mod tests {
     }
 
     #[test]
+    fn melody_follows_note_boundaries_and_keeps_pitch_at_practice_speeds() {
+        let mut song = Song::load("songs/honey.json".as_ref()).unwrap();
+        song.notes = vec![(0.1, 0.6, 69), (0.8, 1.3, 57)];
+        for speed in [0.4, 1., 1.25] {
+            let rate = RATE as f64 / speed;
+            let synth = Synth::new(&song, 0., 1., rate);
+            let mut samples = vec![0.; rate.round() as usize * 2];
+            for (i, block) in samples.chunks_mut(2048).enumerate() {
+                synth.render_melody(i * 1024, block);
+            }
+            let frame = |t: f64| (t * rate).round() as usize * 2;
+            assert!(samples[..frame(0.1)].iter().all(|&s| s == 0.));
+            assert!(samples[frame(0.6)..frame(0.8)].iter().all(|&s| s == 0.));
+            for (on, off, hz) in [(0.1, 0.6, 440.), (0.8, 1., 220.)] {
+                let note = &samples[frame(on)..frame(off)];
+                let cycles = note.windows(2).filter(|s| s[0] <= 0. && s[1] > 0.).count();
+                assert!((cycles as f64 - (off - on) * hz / speed).abs() <= 1.);
+            }
+            let seek = Synth::new(&song, 0.4, 0.5, rate);
+            let mut out = vec![0.; frame(0.2)];
+            seek.render_melody(0, &mut out);
+            assert!(out[..2048].iter().any(|s| s.abs() > 0.1));
+            assert!(out[frame(0.1)..].iter().all(|&s| s == 0.));
+        }
+    }
+
+    #[test]
     fn chart_timing_seeks_and_speed() {
         let mut song = Song::load("songs/honey.json".as_ref()).unwrap();
         song.chords = vec![(1, 1, "A".into()), (1, 3, "E".into())];
@@ -116,7 +186,7 @@ mod tests {
             }
             let mut samples = vec![0.; 8192];
             let attack = synth.chords[0].frame;
-            synth.render(attack - 100, &mut samples);
+            synth.render_chords(attack - 100, &mut samples);
             assert!(samples[..200].iter().all(|&v| v == 0.));
             assert!(samples.iter().any(|v| v.abs() > 0.1));
             assert!(samples == *reference.get_or_insert_with(|| samples.clone()));
@@ -127,9 +197,9 @@ mod tests {
             assert_eq!(seek.chords[0].notes, frequencies("022100"));
             let mut split = vec![0.; 8192];
             for (i, block) in split.chunks_mut(2048).enumerate() {
-                seek.render(i * 1024, block);
+                seek.render_chords(i * 1024, block);
             }
-            synth.render(synth.chords[1].frame, &mut samples);
+            synth.render_chords(synth.chords[1].frame, &mut samples);
             assert!(samples == split);
         }
     }

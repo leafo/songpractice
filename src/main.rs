@@ -275,6 +275,9 @@ impl App {
         if key(Key::C) {
             self.mix.toggle_chords_only();
         }
+        if key(Key::V) {
+            self.mix.melody.enabled = !self.mix.melody.enabled;
+        }
         if key(Key::M) {
             self.mix.metronome.enabled = !self.mix.metronome.enabled;
         }
@@ -658,6 +661,7 @@ impl App {
                             ("L", "Toggle loop"),
                             ("M", "Toggle metronome"),
                             ("C", "Toggle chords-only playback"),
+                            ("V", "Toggle vocal melody"),
                             ("←  /  →", "Previous / next bar"),
                             ("Home", "Return to song start"),
                             ("↑  /  ↓", "Speed up / slow down by 5%"),
@@ -850,6 +854,8 @@ mod tests {
         };
         click(&mut app, "Synth chords");
         assert!(app.mix.chords.enabled && app.mix.recording.enabled);
+        click(&mut app, "Vocal melody");
+        assert!(app.mix.melody.enabled);
         click(&mut app, "Reset mix");
         assert!(app.mix == Mixer::default());
         frame(&mut app, key(Key::Escape));
@@ -941,6 +947,9 @@ mod tests {
         app.audio = Audio::disconnected();
         app.play(true);
         assert!(app.clock.remaining > 0.);
+        assert!(!app.mix.melody.enabled);
+        key(&mut app, Key::V);
+        assert!(app.mix.melody.enabled && app.mix.chords_only() && app.playing);
         assert!(!app.mix.metronome.enabled);
         let remaining = app.clock.remaining;
         key(&mut app, Key::M);
