@@ -118,6 +118,8 @@ struct App {
     clock: Clock,
     playing: bool,
     mix: Mixer,
+    // Shift+Space can start a count-in while the count-in setting is off.
+    extra_count: bool,
     speed: u32,
     zoom: f32,
     repeat: bool,
@@ -140,6 +142,7 @@ impl App {
             clock: Clock::default(),
             playing: false,
             mix: Mixer::default(),
+            extra_count: false,
             speed: 100,
             zoom: 1.,
             repeat: false,
@@ -158,6 +161,11 @@ impl App {
         // The first pass may include a lead-in. Past the loop, play through to the end.
         (self.repeat && start < s.bar(self.b)).then(|| (s.bar(self.a - 1), s.bar(self.b)))
     }
+    fn levels(&self) -> mixer::Levels {
+        let mut mix = self.mix;
+        mix.count.enabled |= self.extra_count;
+        mix.levels()
+    }
     fn play(&mut self, count: bool) {
         let s = self.songs[self.index].clone();
         let mut start = self.clock.t;
@@ -171,7 +179,7 @@ impl App {
         };
         self.error.clear();
         self.playing = true;
-        self.audio.set_levels(self.mix.levels());
+        self.audio.set_levels(self.levels());
         self.audio.send(Some(Play {
             song: s,
             start,
@@ -186,6 +194,7 @@ impl App {
         self.audio.send(None);
     }
     fn play_pause(&mut self, ctrl: bool) {
+        self.extra_count = false;
         if ctrl && self.repeat {
             self.clock.t = self.songs[self.index].bar(self.a - 1);
             self.play(self.mix.count.enabled)
@@ -193,6 +202,14 @@ impl App {
             self.pause()
         } else {
             self.play(self.mix.count.enabled)
+        }
+    }
+    fn play_pause_flipped_count(&mut self) {
+        if self.playing {
+            self.pause()
+        } else {
+            self.extra_count = !self.mix.count.enabled;
+            self.play(self.extra_count)
         }
     }
     fn seek(&mut self, t: f64) {
@@ -281,6 +298,8 @@ impl App {
         let key = |k| ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, k));
         if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Space)) {
             self.play_pause(true)
+        } else if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Space)) {
+            self.play_pause_flipped_count()
         } else if key(Key::Space) {
             self.play_pause(false)
         }
@@ -420,7 +439,7 @@ impl App {
             });
         self.notices(ui.ctx());
         if self.mix != old_mix {
-            self.audio.set_levels(self.mix.levels());
+            self.audio.set_levels(self.levels());
         }
     }
 }
@@ -750,6 +769,34 @@ mod tests {
         assert!(screen.app.repeat);
         assert_eq!(screen.app.clock.t, s.bar(14));
         assert!(screen.find("Loop Verse 2").is_none());
+    }
+    #[test]
+    fn shift_space_flips_the_count_in_for_one_start() {
+        let mut screen = Screen::new(vec2(1280., 850.));
+        let press = |modifiers| {
+            vec![Event::Key {
+                key: Key::Space,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }]
+        };
+        for enabled in [true, false] {
+            screen.app.mix.count.enabled = enabled;
+            screen.frame(press(Modifiers::SHIFT));
+            assert!(screen.app.playing);
+            assert_eq!(screen.app.clock.remaining > 0., !enabled);
+            assert!(screen.app.levels().count > 0.);
+            assert_eq!(screen.app.mix.count.enabled, enabled);
+            screen.frame(press(Modifiers::SHIFT));
+            assert!(!screen.app.playing);
+            screen.frame(press(Modifiers::NONE));
+            assert_eq!(screen.app.clock.remaining > 0., enabled);
+            assert_eq!(screen.app.levels().count > 0., enabled);
+            screen.frame(press(Modifiers::NONE));
+            assert!(!screen.app.playing);
+        }
     }
     #[test]
     fn notices_leave_the_music_in_place() {

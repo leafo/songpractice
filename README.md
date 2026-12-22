@@ -9,6 +9,7 @@ Run `cargo run --locked` from the repository root.
 | Key | Action |
 | --- | --- |
 | Space | Play or pause |
+| Shift+Space | Play or pause, with the count-in setting reversed for this start |
 | Esc | Close the open menu or stop playback |
 | Home | Return to the start of the song |
 | ← / → | Previous or next bar |

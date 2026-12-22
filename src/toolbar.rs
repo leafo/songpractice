@@ -17,8 +17,9 @@ const SECTION_NOW: Color32 = Color32::from_rgb(59, 83, 108);
 const HEIGHT: f32 = 40.;
 const GAP: f32 = 8.;
 const SPEEDS: [u32; 10] = [40, 50, 60, 70, 75, 80, 90, 100, 110, 125];
-const SHORTCUTS: [(&str, &str); 13] = [
+const SHORTCUTS: [(&str, &str); 14] = [
     ("Space", "Play or pause"),
+    ("Shift + Space", "Play, count-in reversed"),
     ("Ctrl + Space", "Play from the loop start"),
     ("Esc", "Close a menu, or stop"),
     ("Home", "Return to the start"),
