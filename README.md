@@ -22,6 +22,7 @@ Start before the loop to hear the lead-in once, then repeat just the selected ba
 | Up / Down | Change speed by five percentage points, 40–125% |
 | Home | Return to the start |
 | Ctrl+Space or Ctrl+click Play/Pause | Play from the start of the active loop, honoring Count-in. |
+| M | Toggle the metronome during practice. It follows the chart’s beat times and accents the first beat of each bar. Count-in and video exports are independent. |
 | L | Toggle looping of the inclusive bar range. Seeking keeps the loop enabled. |
 | F | Toggle fullscreen |
 | F1 | Show or hide keyboard shortcuts. Esc also closes the reference. |

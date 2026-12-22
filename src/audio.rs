@@ -4,7 +4,11 @@ use std::{
     ffi::c_void,
     path::Path,
     process::Command,
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 pub const RATE: usize = 44100;
@@ -104,6 +108,45 @@ impl Stretch {
         }
     }
 }
+const CLICK_FRAMES: usize = 4000;
+
+// A negative offset means the click began in the preceding audio block.
+fn mix_click(out: &mut [f32], offset: i64, downbeat: bool) {
+    let frequency = if downbeat { 1250. } else { 880. };
+    let first = (-offset).max(0) as usize;
+    let frames = out
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .skip(offset.max(0) as usize);
+    for (j, pair) in (first..CLICK_FRAMES).zip(frames) {
+        let t = j as f32 / RATE as f32;
+        let p = std::f32::consts::TAU * t * frequency;
+        let click = 0.5
+            * (-75. * t).exp()
+            * (p.sin() + 0.32 * (p * 2.31).sin())
+            * (1. - (-2500. * t).exp());
+        for sample in pair {
+            *sample = (*sample + click).clamp(-1., 1.);
+        }
+    }
+}
+
+// Map each chart beat to an output frame relative to this pass through the loop.
+fn mix_metronome(song: &Song, start: f64, rate: f64, produced: usize, out: &mut [f32]) {
+    let frame = |t: f64| ((t - start) * rate).round() as i64 - produced as i64;
+    let first = song
+        .grid
+        .partition_point(|&t| t < start || frame(t) <= -(CLICK_FRAMES as i64));
+    for (i, &beat) in song.grid.iter().enumerate().skip(first) {
+        let offset = frame(beat);
+        if offset >= (out.len() / 2) as i64 {
+            break;
+        }
+        mix_click(out, offset, i.is_multiple_of(song.beats_per_bar));
+    }
+}
+
 pub fn clicks(song: &Song, start: f64, speed: f64) -> Vec<f32> {
     let beats = song.beats_per_bar;
     let period = song.count(start) / beats as f64 / speed;
@@ -111,22 +154,7 @@ pub fn clicks(song: &Song, start: f64, speed: f64) -> Vec<f32> {
     let mut v = vec![0.; 2 * (period * RATE as f64 * beats as f64).round() as usize];
     for i in 0..beats {
         let start = ((lead + i as f64 * period) * RATE as f64).round() as usize;
-        for (j, s) in v[start * 2..]
-            .as_chunks_mut::<2>()
-            .0
-            .iter_mut()
-            .take(4000)
-            .enumerate()
-        {
-            let t = j as f32 / RATE as f32;
-            let f = if i == 0 { 1250. } else { 880. };
-            let p = std::f32::consts::TAU * t * f;
-            s.fill(
-                0.5 * (-75. * t).exp()
-                    * (p.sin() + 0.32 * (p * 2.31).sin())
-                    * (1. - (-2500. * t).exp()),
-            );
-        }
+        mix_click(&mut v, start as i64, i == 0);
     }
     v
 }
@@ -145,6 +173,7 @@ pub struct Clock {
     pub done: bool,
 }
 pub struct Audio {
+    metronome: Arc<AtomicBool>,
     tx: mpsc::Sender<(u64, Option<Play>)>,
     rx: mpsc::Receiver<(u64, Result<Clock>)>,
     id: u64,
@@ -153,6 +182,7 @@ impl Audio {
     #[cfg(test)]
     pub fn disconnected() -> Self {
         Self {
+            metronome: Arc::default(),
             tx: mpsc::channel().0,
             rx: mpsc::channel().1,
             id: 0,
@@ -162,12 +192,14 @@ impl Audio {
     pub fn new() -> Self {
         let (tx, cmd) = mpsc::channel();
         let (status, rx) = mpsc::channel();
+        let metronome = Arc::new(AtomicBool::new(false));
+        let enabled = metronome.clone();
         std::thread::spawn(move || {
             let mut cached = None;
             let mut next = cmd.recv();
             while let Ok((id, opt)) = next {
                 if let Some(play) = opt {
-                    match stream(&play, &mut cached, &cmd, &status, id) {
+                    match stream(&play, &mut cached, &cmd, &status, id, &enabled) {
                         Ok(Some(msg)) => {
                             next = Ok(msg);
                             continue;
@@ -181,7 +213,18 @@ impl Audio {
                 next = cmd.recv();
             }
         });
-        Self { tx, rx, id: 0 }
+        Self {
+            tx,
+            rx,
+            id: 0,
+            metronome,
+        }
+    }
+    pub fn metronome(&self) -> bool {
+        self.metronome.load(Ordering::Relaxed)
+    }
+    pub fn set_metronome(&self, on: bool) {
+        self.metronome.store(on, Ordering::Relaxed);
     }
     pub fn send(&mut self, p: Option<Play>) {
         self.id += 1;
@@ -202,6 +245,7 @@ fn stream(
     cmd: &mpsc::Receiver<Msg>,
     status: &mpsc::Sender<(u64, Result<Clock>)>,
     id: u64,
+    metronome: &AtomicBool,
 ) -> Result<Option<Msg>> {
     if !cached
         .as_ref()
@@ -305,6 +349,9 @@ fn stream(
                         }
                     }
                 }
+                if metronome.load(Ordering::Relaxed) {
+                    mix_metronome(&p.song, start, rate, produced, &mut out);
+                }
                 produced += out.len() / 2;
             }
             if !out.is_empty() {
@@ -318,6 +365,26 @@ fn stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn metronome_tracks_chart_beats_across_blocks_and_restarts() {
+        let song = Song::load(Path::new("songs/honey.json")).unwrap();
+        let bar = song.beats_per_bar;
+        for speed in [0.4, 1., 1.25] {
+            let rate = RATE as f64 / speed;
+            // First pass starts partway through a beat, repeats start on the downbeat.
+            for start in [song.grid[bar - 1] + 0.01, song.grid[bar]] {
+                let frame = |beat: usize| ((song.grid[beat] - start) * rate).round() as usize;
+                let mut actual = vec![0.1; frame(bar + 2) * 2];
+                let mut expected = actual.clone();
+                mix_click(&mut expected, frame(bar) as i64, true);
+                mix_click(&mut expected, frame(bar + 1) as i64, false);
+                for (block, out) in actual.chunks_mut(2048).enumerate() {
+                    mix_metronome(&song, start, rate, block * 1024, out);
+                }
+                assert!(actual == expected, "start {start}, speed {speed}");
+            }
+        }
+    }
     #[test]
     fn preserve_pitch() {
         let src: Vec<f32> = (0..RATE * 2)
@@ -378,11 +445,13 @@ mod tests {
             p.speed = 0.75;
             audio.send(Some(p.clone()));
             wait(&audio, &|c| c.t < 16.);
+            audio.set_metronome(true);
             wait(&audio, &|c| c.t > 16.4);
             wait(&audio, &|c| {
                 assert!(c.t >= 16., "loop repeated the lead-in");
                 c.t < 16.14
             });
+            audio.set_metronome(false);
             audio.send(None);
             p.repeat = None;
             p.speed = 0.5;

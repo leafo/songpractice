@@ -266,6 +266,9 @@ impl App {
         } else if key(Key::Space) {
             self.play_pause(false)
         }
+        if key(Key::M) {
+            self.audio.set_metronome(!self.audio.metronome());
+        }
         if key(Key::L) {
             self.toggle_loop()
         }
@@ -397,6 +400,14 @@ impl App {
                 self.seek(0.)
             }
             ui.checkbox(&mut self.count, "Count-in");
+            let mut metronome = self.audio.metronome();
+            if ui
+                .checkbox(&mut metronome, "Metronome")
+                .on_hover_text("M")
+                .changed()
+            {
+                self.audio.set_metronome(metronome);
+            }
             ui.separator();
             if ui.button("−5").clicked() {
                 self.speed = (self.speed - 5).max(40)
@@ -610,6 +621,7 @@ impl App {
                             ("Esc", "Stop playback or count-in"),
                             ("Ctrl + Space", "Play from loop start"),
                             ("L", "Toggle loop"),
+                            ("M", "Toggle metronome"),
                             ("←  /  →", "Previous / next bar"),
                             ("Home", "Return to song start"),
                             ("↑  /  ↓", "Speed up / slow down by 5%"),
@@ -822,6 +834,11 @@ mod tests {
         app.audio = Audio::disconnected();
         app.play(true);
         assert!(app.clock.remaining > 0.);
+        assert!(!app.audio.metronome());
+        let remaining = app.clock.remaining;
+        key(&mut app, Key::M);
+        assert!(app.audio.metronome() && app.playing && app.count);
+        assert_eq!(app.clock.remaining, remaining);
         key(&mut app, Key::Escape);
         assert!(!app.playing);
         assert_eq!(app.clock.remaining, 0.);
