@@ -34,7 +34,7 @@ const SHORTCUTS: [(&str, &str); 14] = [
     ("F1", "This list"),
 ];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum MapDrag {
     New(usize),
     Start,
@@ -731,13 +731,14 @@ impl App {
         };
         let section_at = |pos| s.sections.partition_point(|e| e.0 <= bar_at(pos)) - 1;
         let edge_at = |app: &Self, pos: Pos2| {
-            let near = |bar| app.repeat && (x(s.bar(bar)) - pos.x).abs() < 7.;
-            if near(app.b) {
-                Some(MapDrag::End)
-            } else if near(app.a - 1) {
+            let start = (x(s.bar(app.a - 1)) - pos.x).abs();
+            let end = (x(s.bar(app.b)) - pos.x).abs();
+            if !app.repeat || start.min(end) >= 7. {
+                None
+            } else if start < end {
                 Some(MapDrag::Start)
             } else {
-                None
+                Some(MapDrag::End)
             }
         };
         if res.drag_started_by(PointerButton::Primary)
@@ -821,23 +822,29 @@ impl App {
                 );
             }
         }
+        let hovered = res.hover_pos().and_then(|pos| edge_at(self, pos));
+        let active = self.map_drag.or(hovered);
         if self.repeat || self.map_drag.is_some() {
             let range = Rect::from_x_y_ranges(
-                x(s.bar(self.a - 1))..=right(self.b),
+                x(s.bar(self.a - 1))..=x(s.bar(self.b)),
                 r.top()..=r.bottom() + 4.,
             );
             p.rect_filled(range, 3., GOLD.gamma_multiply(0.18));
             p.rect_filled(range.with_min_y(range.bottom() - 5.), 2., GOLD);
-            for left in [range.left(), range.right() - 5.] {
+            // Leave a gap between the grips even when one bar is only a few pixels wide.
+            let width = range.width().max(12.).min(r.width());
+            let left =
+                (range.center().x - width / 2.).clamp(r.left(), (r.right() - width).max(r.left()));
+            for (edge, x) in [(MapDrag::Start, left), (MapDrag::End, left + width - 5.)] {
                 p.rect_filled(
-                    Rect::from_min_size(pos2(left, range.bottom() - 14.), vec2(5., 14.)),
+                    Rect::from_min_size(pos2(x, range.bottom() - 14.), vec2(5., 14.)),
                     2.,
-                    GOLD,
+                    if active == Some(edge) { WHITE } else { GOLD },
                 );
             }
         }
         if let Some(pos) = res.hover_pos() {
-            let on_edge = edge_at(self, pos).is_some();
+            let on_edge = matches!(active, Some(MapDrag::Start | MapDrag::End));
             let (first, last) = section_bars(s, section_at(pos));
             let name = &s.sections[section_at(pos)].1;
             res.on_hover_cursor(if on_edge {

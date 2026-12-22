@@ -772,6 +772,29 @@ mod tests {
         assert_eq!(screen.app.clock.t, s.bar(39));
     }
     #[test]
+    fn short_loop_grabs_the_nearest_edge() {
+        let mut screen = Screen::new(vec2(960., 680.));
+        let song = Arc::new(Song::load(Path::new("songs/weather.json")).unwrap());
+        screen.app.songs = vec![song.clone()];
+        let y = screen.find("Bridge").unwrap().center().y;
+        let x = |bar| 12. + 936. * (song.bar(bar) / song.duration) as f32;
+        // Both edges of bar 95 fall within the same seven-pixel grab radius.
+        assert!(x(95) - x(94) < 7.);
+        for (from, to, expected) in [
+            (x(94), (x(90) + x(91)) / 2., (91, 95)),
+            (x(95), (x(98) + x(99)) / 2., (95, 99)),
+        ] {
+            screen.app.a = 95;
+            screen.app.b = 95;
+            screen.app.start_loop();
+            screen.frame(pointer_events(pos2(from, y), true));
+            screen.frame(vec![Event::PointerMoved(pos2(to, y))]);
+            screen.frame(pointer_events(pos2(to, y), false));
+            assert_eq!((screen.app.a, screen.app.b), expected);
+        }
+    }
+
+    #[test]
     fn right_clicking_a_section_offers_to_loop_it() {
         let mut screen = Screen::new(vec2(1280., 850.));
         let s = screen.app.songs[0].clone();
