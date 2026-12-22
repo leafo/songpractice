@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="frame" x2="0" y2="1">
+      <stop offset="0" stop-color="#a9c0d3"/>
+      <stop offset=".12" stop-color="#64809a"/>
+      <stop offset="1" stop-color="#3a5167"/>
+    </linearGradient>
+    <linearGradient id="screen" x2="0" y2="1">
+      <stop offset="0" stop-color="#0a111b"/>
+      <stop offset="1" stop-color="#1c3a50"/>
+    </linearGradient>
+    <linearGradient id="note" x2="0" y2="1">
+      <stop offset="0" stop-color="#b4fbe8"/>
+      <stop offset=".45" stop-color="#70e2c7"/>
+      <stop offset="1" stop-color="#2a9c8c"/>
+    </linearGradient>
+    <linearGradient id="played" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffe9b8"/>
+      <stop offset=".45" stop-color="#ffc05c"/>
+      <stop offset="1" stop-color="#e0752c"/>
+    </linearGradient>
+    <linearGradient id="line" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff3d2"/>
+      <stop offset="1" stop-color="#ffb443"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop offset="0" stop-color="#ffa53c" stop-opacity=".75"/>
+      <stop offset="1" stop-color="#ffa53c" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="inside"><rect x="5" y="5" width="54" height="54" rx="7"/></clipPath>
+  </defs>
+  <rect x=".5" y=".5" width="63" height="63" rx="11" fill="url(#frame)" stroke="#0a111b"/>
+  <rect x="4" y="4" width="56" height="56" rx="8" fill="#060b12"/>
+  <g clip-path="url(#inside)">
+    <rect x="5" y="5" width="54" height="54" fill="url(#screen)"/>
+    <path d="M5 18.5H59M5 32H59M5 45.5H59M38 5V59M52 5V59" stroke="#4a7390" stroke-opacity=".45"/>
+    <ellipse cx="23" cy="42" rx="22" ry="30" fill="url(#glow)"/>
+    <g stroke="#060b12" stroke-opacity=".6">
+      <rect x="9" y="40" width="25" height="11" rx="5.5" fill="url(#played)"/>
+      <rect x="28" y="26.5" width="20" height="11" rx="5.5" fill="url(#note)"/>
+      <rect x="37" y="13" width="20" height="11" rx="5.5" fill="url(#note)"/>
+    </g>
+    <rect x="20.5" y="5" width="5" height="54" fill="url(#line)"/>
+    <path d="M16 5H30L23 13Z" fill="#fff3d2"/>
+  </g>
+</svg>

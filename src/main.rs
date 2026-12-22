@@ -91,6 +91,10 @@ fn main() -> Result<()> {
     let songs = library()?;
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
+            // Rendered from assets/icon.svg.
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!(
+                "../assets/icon.png"
+            ))?)
             .with_inner_size([1280., 850.])
             .with_min_inner_size([960., 680.]),
         ..Default::default()

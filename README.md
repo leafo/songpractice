@@ -1,5 +1,7 @@
 # Song Practice
 
+<img src="assets/icon@2x.png" width="64" height="64" alt="Song Practice icon">
+
 A karaoke-style tool I'm making to practice guitar. It shows chords, lyrics, and vocal notes in sync with a recording.
 
 Run `cargo run --locked` from the repository root. 
