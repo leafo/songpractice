@@ -1,6 +1,7 @@
 mod audio;
 mod export;
 mod song;
+mod synth;
 mod view;
 use anyhow::{Context as _, Result, ensure};
 use audio::{Audio, Clock, Play};
@@ -111,6 +112,7 @@ struct App {
     playing: bool,
     show_shortcuts: bool,
     count: bool,
+    chords_only: bool,
     speed: u32,
     zoom: f32,
     repeat: bool,
@@ -133,6 +135,7 @@ impl App {
             playing: false,
             show_shortcuts: false,
             count: true,
+            chords_only: false,
             speed: 100,
             zoom: 1.,
             repeat: false,
@@ -169,6 +172,7 @@ impl App {
             count,
             speed: self.speed as f64 / 100.,
             repeat: self.playback_loop(start),
+            chords_only: self.chords_only,
         }));
     }
     fn pause(&mut self) {
@@ -266,6 +270,9 @@ impl App {
         } else if key(Key::Space) {
             self.play_pause(false)
         }
+        if key(Key::C) {
+            self.chords_only = !self.chords_only;
+        }
         if key(Key::M) {
             self.audio.set_metronome(!self.audio.metronome());
         }
@@ -299,7 +306,7 @@ impl App {
         let active = s.section(self.clock.t);
         let bar = (s.beat(self.clock.t).max(0.) as usize / s.beats_per_bar + 1)
             .min(s.grid.len().div_ceil(s.beats_per_bar));
-        let old_speed = self.speed;
+        let old_source = (self.speed, self.chords_only);
         if !self.show_shortcuts && !ui.ctx().egui_wants_keyboard_input() {
             self.handle_shortcuts(ui, &s, bar);
         }
@@ -341,6 +348,8 @@ impl App {
                         }
                     });
             });
+            ui.checkbox(&mut self.chords_only, "Chords only")
+                .on_hover_text("C · Play synthesized chords instead of the recording");
             if ui.button("Loop section").clicked() {
                 self.a = s.sections[active].0;
                 self.b = s
@@ -454,7 +463,7 @@ impl App {
                 ui.label(RichText::new(format!("Bar {bar}")).color(GOLD));
             });
         });
-        if old_speed != self.speed && self.playing {
+        if old_source != (self.speed, self.chords_only) && self.playing {
             self.play(self.clock.remaining > 0.)
         }
         let (r, res) =
@@ -622,6 +631,7 @@ impl App {
                             ("Ctrl + Space", "Play from loop start"),
                             ("L", "Toggle loop"),
                             ("M", "Toggle metronome"),
+                            ("C", "Toggle chords-only playback"),
                             ("←  /  →", "Previous / next bar"),
                             ("Home", "Return to song start"),
                             ("↑  /  ↓", "Speed up / slow down by 5%"),
@@ -824,6 +834,9 @@ mod tests {
             });
             ctx.run_ui(input, |ui| app.panel(ui)).textures_delta.clear();
         };
+        assert!(!app.chords_only);
+        key(&mut app, Key::C);
+        assert!(app.chords_only && !app.playing);
         key(&mut app, Key::ArrowDown);
         assert_eq!(app.speed, 95);
         key(&mut app, Key::ArrowRight);

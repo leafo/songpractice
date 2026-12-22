@@ -1,4 +1,4 @@
-use crate::song::Song;
+use crate::{song::Song, synth::Synth};
 use anyhow::{Result, anyhow, ensure};
 use std::{
     ffi::c_void,
@@ -164,6 +164,7 @@ pub struct Play {
     pub start: f64,
     pub speed: f64,
     pub count: bool,
+    pub chords_only: bool,
     pub repeat: Option<(f64, f64)>,
 }
 #[derive(Default, Clone, Copy)]
@@ -247,13 +248,17 @@ fn stream(
     id: u64,
     metronome: &AtomicBool,
 ) -> Result<Option<Msg>> {
-    if !cached
-        .as_ref()
-        .is_some_and(|(s, _)| Arc::ptr_eq(s, &p.song))
-    {
-        *cached = Some((p.song.clone(), decode(&p.song.audio)?));
-    }
-    let data = &cached.as_ref().unwrap().1;
+    let data = if p.chords_only {
+        None
+    } else {
+        if !cached
+            .as_ref()
+            .is_some_and(|(s, _)| Arc::ptr_eq(s, &p.song))
+        {
+            *cached = Some((p.song.clone(), decode(&p.song.audio)?));
+        }
+        Some(&cached.as_ref().unwrap().1)
+    };
     let sdl = sdl2::init().map_err(|e| anyhow!(e))?;
     let audio = sdl.audio().map_err(|e| anyhow!(e))?;
     let spec = sdl2::audio::AudioSpecDesired {
@@ -279,11 +284,17 @@ fn stream(
     let mut out = Vec::with_capacity(2048);
     let mut running = false;
     loop {
-        let sample = |t: f64| 2 * ((t * RATE as f64).round() as usize).min(data.len() / 2);
-        let src = &data[sample(start)..sample(end)];
-        ensure!(!src.is_empty(), "Empty playback range");
+        let synth = p.chords_only.then(|| Synth::new(&p.song, start, end, rate));
+        let src = if let Some(data) = data {
+            let sample = |t: f64| 2 * ((t * RATE as f64).round() as usize).min(data.len() / 2);
+            let src = &data[sample(start)..sample(end)];
+            ensure!(!src.is_empty(), "Empty playback range");
+            src
+        } else {
+            &[]
+        };
         let len = frames(end - start).max(1);
-        let mut stretch = if p.speed != 1. {
+        let mut stretch = if !p.chords_only && p.speed != 1. {
             Some(Stretch::new(p.speed)?)
         } else {
             None
@@ -331,7 +342,10 @@ fn stream(
                 out.extend_from_slice(&intro[pre..z]);
                 pre = z;
             } else {
-                if let Some(st) = &mut stretch {
+                if let Some(synth) = &synth {
+                    out.resize(2 * (len - produced).min(1024), 0.);
+                    synth.render(produced, &mut out);
+                } else if let Some(st) = &mut stretch {
                     st.block(src, &mut cursor, &mut out)
                 } else {
                     let i = (produced * 2).min(src.len());
@@ -427,6 +441,19 @@ mod tests {
             }
             panic!("playback timeout")
         };
+        // The synth must work without decoding or mixing any recording.
+        let mut chart = Song::load(Path::new("songs/honey.json")).unwrap();
+        chart.audio = "missing-recording.mp3".into();
+        audio.send(Some(Play {
+            song: Arc::new(chart),
+            start: 1.2,
+            speed: 0.75,
+            count: false,
+            chords_only: true,
+            repeat: Some((1., 1.6)),
+        }));
+        wait(&audio, &|c| c.t > 1.4);
+        wait(&audio, &|c| (1.0..1.15).contains(&c.t));
         for file in ["songs/honey.json", "songs/weather.json"] {
             let song = Arc::new(Song::load(Path::new(file)).unwrap());
             let mut p = Play {
@@ -434,6 +461,7 @@ mod tests {
                 start: 0.,
                 speed: 1.,
                 count: true,
+                chords_only: false,
                 repeat: None,
             };
             audio.send(Some(p.clone()));

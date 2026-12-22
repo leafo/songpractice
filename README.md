@@ -22,6 +22,7 @@ Start before the loop to hear the lead-in once, then repeat just the selected ba
 | Up / Down | Change speed by five percentage points, 40–125% |
 | Home | Return to the start |
 | Ctrl+Space or Ctrl+click Play/Pause | Play from the start of the active loop, honoring Count-in. |
+| C | Toggle Chords only for singing practice. |
 | M | Toggle the metronome during practice. It follows the chart’s beat times and accents the first beat of each bar. Count-in and video exports are independent. |
 | L | Toggle looping of the inclusive bar range. Seeking keeps the loop enabled. |
 | F | Toggle fullscreen |
@@ -32,7 +33,9 @@ Start before the loop to hear the lead-in once, then repeat just the selected ba
 | Zoom | Change horizontal beat spacing |
 | Export MP4 | Save the full arrangement at normal speed with count-in and chapters under `exports/` |
 
-When you start a song, FFmpeg decodes it to stereo PCM on a worker thread. One decoded track stays in memory. Speed changes restart processing from the playback position and can produce a short interruption. The clock follows frames consumed from SDL's queue. Output-device and Bluetooth latency can still affect perceived sync.
+**Chords only** replaces the recording with a soft synth playing the notes in each standard-tuning guitar diagram. It sounds each chord change and repeats held chords on the first beat of each bar. Use Count-in and Metronome independently. Switching sources during playback restarts audio at the current position. MP4 exports still use the recording.
+
+When you play the recording, FFmpeg decodes it to stereo PCM on a worker thread. One decoded track stays in memory. Speed changes restart processing from the playback position and can produce a short interruption. The clock follows frames consumed from SDL's queue. Output-device and Bluetooth latency can still affect perceived sync.
 
 ## Add a recording
 
