@@ -6,7 +6,7 @@ Work from the repository root. The user can simply say “Add ‘Title.mp3’ to
 
 Look for the named recording in the working directory and its parent. If only one new track is present, use it. Resolve ambiguous versions with the user when necessary. For corrections, start from the existing JSON and listen around the reported cue. Keep the recording local.
 
-Read the [v1 field definitions](README.md#song-format-v1) and inspect an example. [Honey](songs/honey.json) shows independent timing for three refrains. [The Weather](songs/weather.json) shows a vocal entrance on the first chord, mid-bar changes and a long instrumental ending.
+Read the [v1 field definitions](#song-format-v1) and inspect an example. [Honey](songs/honey.json) shows independent timing for three refrains. [The Weather](songs/weather.json) shows a vocal entrance on the first chord, mid-bar changes and a long instrumental ending.
 
 For a new song, choose a short unique slug and run the following with Python 3, FFmpeg and ffprobe installed.
 
@@ -61,3 +61,23 @@ cargo run --locked -- --check songs/artist-title.json
 ```
 
 For a correction, update the existing chart and check all occurrences of the phrase. Leave unrelated files alone. Clean up the temporary review files and clips you created. Report the song path, key, meter, tempo range and any uncertain passages. Mention that the player reads new songs on restart. Make additional portable outputs when requested.
+
+## Song format v1
+
+Copy [honey.json](songs/honey.json) or [weather.json](songs/weather.json) into another file in `songs/`, edit it, then restart. Each file describes one arrangement. Times are seconds from the original audio start, excluding the generated count-in. Bar and beat numbers start at one.
+
+| Field | Meaning |
+| --- | --- |
+| version | 1 |
+| title, artist, key | Display names and major key root |
+| audio | Path relative to the JSON file |
+| duration | Recording length in seconds |
+| beats_per_bar | Quarter notes per bar, constant for the song |
+| beats | One array of beat start times per bar. Only the last may be partial. The player interpolates between beats. |
+| sections | Ordered pairs of first bar and section label, beginning at bar 1 |
+| chords | Ordered triples of bar, beat and symbol, starting at bar 1 beat 1. Each lasts until the next change. |
+| shapes | Chord symbol to six characters, low E through high E. Use x for muted, 0 for open, 1–9 for frets. |
+| lyrics | Each line has a words array and a times array with one start per word plus the final release time. |
+| notes | Triples of note start, release and MIDI pitch. Middle C is 60. Multiple notes can belong to a word. |
+
+Edit the times of a word and its associated notes separately when correcting an entrance. For example, a consonant may precede the sung pitch. The included pitch guides are approximate.
