@@ -50,10 +50,10 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
-    if args.len() > 1 {
+    if args.len() > 1 && args[1] != "--library" {
         ensure!(
             matches!(args[1].as_str(), "--export" | "--snapshot") && (4..=5).contains(&args.len()),
-            "Usage: songpractice [--check SONG.json … | --export SONG.json OUTPUT.mp4 [length] | --snapshot SONG.json OUTPUT.png [position]]"
+            "Usage: songpractice [--library DIR | --check SONG.json … | --export SONG.json OUTPUT.mp4 [length] | --snapshot SONG.json OUTPUT.png [position]]"
         );
         return export::render(
             Arc::new(Song::load(args[2].as_ref()).with_context(|| args[2].clone())?),
@@ -62,11 +62,17 @@ fn main() -> Result<()> {
             args[1] == "--snapshot",
         );
     }
-    let mut dir = PathBuf::from("songs");
-    if !dir.is_dir() {
-        dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("songs");
-    }
-    let app = App::from_dir(&dir)?;
+    let app = if args.len() > 1 {
+        ensure!(args.len() == 3, "Usage: songpractice --library DIR");
+        App::from_dir(Path::new(&args[2]))?
+    } else {
+        let root = if Path::new("songs").is_dir() || Path::new("sample_songs").is_dir() {
+            Path::new(".")
+        } else {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+        };
+        App::from_default_library(root)?
+    };
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             // Rendered from assets/icon.svg.
@@ -115,19 +121,38 @@ struct App {
     message: String,
 }
 impl App {
+    fn from_default_library(root: &Path) -> Result<Self> {
+        let personal = root.join("songs");
+        if personal.try_exists()? {
+            let paths = Self::chart_paths(&personal)?;
+            if !paths.is_empty() {
+                return Self::from_paths(paths);
+            }
+        }
+        Self::from_dir(&root.join("sample_songs"))
+    }
+
     fn from_dir(dir: &Path) -> Result<Self> {
+        let paths = Self::chart_paths(dir)?;
+        ensure!(
+            !paths.is_empty(),
+            "No song files found in {}",
+            dir.display()
+        );
+        Self::from_paths(paths)
+    }
+
+    fn chart_paths(dir: &Path) -> Result<Vec<PathBuf>> {
         let mut paths = std::fs::read_dir(dir)
             .with_context(|| dir.display().to_string())?
             .map(|entry| entry.map(|e| e.path()))
             .collect::<std::io::Result<Vec<_>>>()?;
         paths.retain(|p| p.extension().is_some_and(|x| x == "json"));
         paths.sort();
-        ensure!(
-            !paths.is_empty(),
-            "No song files found in {}",
-            dir.display()
-        );
+        Ok(paths)
+    }
 
+    fn from_paths(paths: Vec<PathBuf>) -> Result<Self> {
         let mut songs = Vec::new();
         let mut errors = Vec::new();
         for path in paths {
@@ -468,6 +493,42 @@ impl App {
 mod tests {
     use super::*;
     #[test]
+    fn samples_are_only_used_without_personal_charts() -> Result<()> {
+        use std::fs;
+        let root =
+            std::env::temp_dir().join(format!("songpractice-default-{}", std::process::id()));
+        let samples = root.join("sample_songs");
+        let personal = root.join("songs");
+        fs::create_dir(&root)?;
+        fs::create_dir(&samples)?;
+        fs::copy(
+            "sample_songs/old-dan-tucker.json",
+            samples.join("old-dan-tucker.json"),
+        )?;
+        assert_eq!(
+            App::from_default_library(&root)?.songs[0].title,
+            "Old Dan Tucker"
+        );
+        fs::create_dir(&personal)?;
+        fs::write(personal.join("pending.json.draft"), "{")?;
+        assert_eq!(
+            App::from_default_library(&root)?.songs[0].title,
+            "Old Dan Tucker"
+        );
+        fs::write(personal.join("invalid.json"), "{")?;
+        assert!(App::from_default_library(&root).is_err());
+        fs::copy(
+            "sample_songs/old-dan-tucker.json",
+            personal.join("old-dan-tucker.json"),
+        )?;
+        let app = App::from_default_library(&root)?;
+        assert_eq!(app.songs.len(), 1);
+        assert_eq!(app.songs[0].path.parent(), Some(personal.as_path()));
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn library_skips_bad_charts_and_reports_failures() -> Result<()> {
         use std::{fs, time::SystemTime};
         let id = SystemTime::now()
@@ -480,7 +541,7 @@ mod tests {
         assert!(error.contains("No song files"));
 
         fs::write(dir.join("bad.json"), "{")?;
-        let original = fs::read("songs/honey.json")?;
+        let original = fs::read("sample_songs/old-dan-tucker.json")?;
         let mut chart: serde_json::Value = serde_json::from_slice(&original)?;
         chart["title"] = " ".into();
         fs::write(dir.join("blank.json"), chart.to_string())?;
@@ -492,7 +553,7 @@ mod tests {
         let app = App::from_dir(&dir)?;
         fs::remove_dir_all(dir)?;
         assert_eq!(app.songs.len(), 1);
-        assert_eq!(app.songs[0].title, "Honey I Sure Miss You");
+        assert_eq!(app.songs[0].title, "Old Dan Tucker");
         assert!(app.error.contains("bad.json") && app.error.contains("+1 more"));
 
         let mut screen = Screen::new(vec2(960., 680.));
@@ -504,7 +565,7 @@ mod tests {
 
     #[test]
     fn grid_drag_follows_the_pointer_and_keeps_click_seek() {
-        let mut app = App::from_dir(Path::new("songs")).unwrap();
+        let mut app = App::from_dir(Path::new("sample_songs")).unwrap();
         let ctx = Context::default();
         view::setup(&ctx);
         let frame = |app: &mut App, x, press: Option<bool>| {
@@ -542,12 +603,13 @@ mod tests {
 
     #[test]
     fn song_picker_keeps_controls_in_place() {
-        let mut songs: Vec<_> = ["songs/honey.json", "songs/weather.json"]
-            .map(|path| Arc::new(Song::load(path.as_ref()).unwrap()))
-            .into();
-        Arc::get_mut(&mut songs[1]).unwrap().artist = "Longer Artist Name".into();
-        Arc::get_mut(&mut songs[1]).unwrap().sections[0].1 = "Verse 1 · full band".into();
-        let mut app = App::new(songs);
+        let path = Path::new("sample_songs/old-dan-tucker.json");
+        let first = Song::load(path).unwrap();
+        let mut second = Song::load(path).unwrap();
+        second.title = "Alternate take".into();
+        second.artist = "Longer Artist Name".into();
+        second.sections[0].1 = "Verse 1 · full band".into();
+        let mut app = App::new(vec![Arc::new(first), Arc::new(second)]);
         let ctx = Context::default();
         view::setup(&ctx);
         let mut frame = |events: Vec<Event>| {
@@ -582,11 +644,11 @@ mod tests {
                 },
             ]
         };
-        let picker = initial["Honey I Sure Miss You"];
+        let picker = initial["Old Dan Tucker"];
         frame(pointer(picker, true));
         frame(pointer(picker, false));
         let popup = frame(vec![]);
-        let choice = popup["The Weather"];
+        let choice = popup["Alternate take"];
         frame(pointer(choice, true));
         let changing = frame(pointer(choice, false));
         let after = frame(vec![]);
@@ -633,7 +695,7 @@ mod tests {
     }
     impl Screen {
         fn new(size: Vec2) -> Self {
-            let mut app = App::from_dir(Path::new("songs")).unwrap();
+            let mut app = App::from_dir(Path::new("sample_songs")).unwrap();
             app.audio = Audio::disconnected();
             let ctx = Context::default();
             view::setup(&ctx);
@@ -750,9 +812,9 @@ mod tests {
     fn section_map_seeks_and_sets_the_loop() {
         let mut screen = Screen::new(vec2(1280., 850.));
         let s = screen.app.songs[0].clone();
-        let verse = screen.find("Verse 2").unwrap().center();
+        let verse = screen.find("Verse 1").unwrap().center();
         screen.click(verse);
-        assert_eq!(screen.app.clock.t, s.bar(14));
+        assert_eq!(screen.app.clock.t, s.bar(4));
         assert!(!screen.app.repeat);
 
         let mut drag = |from: f32, to: f32| {
@@ -765,18 +827,24 @@ mod tests {
         let width = 1256.;
         let x = |bar: usize| 12. + width * (s.bar(bar) / s.duration) as f32;
         let middle = |bar: usize| (x(bar - 1) + x(bar)) / 2.;
-        assert_eq!(drag(middle(20), middle(30)), (20, 30, true));
-        assert_eq!(drag(x(30), middle(34)), (20, 34, true));
-        assert_eq!(drag(x(19), middle(24)), (24, 34, true));
-        assert_eq!(drag(middle(50), middle(40)), (40, 50, true));
-        assert_eq!(screen.app.clock.t, s.bar(39));
+        assert_eq!(drag(middle(3), middle(6)), (3, 6, true));
+        assert_eq!(drag(x(6), middle(9)), (3, 9, true));
+        assert_eq!(drag(x(2), middle(5)), (5, 9, true));
+        assert_eq!(drag(middle(14), middle(11)), (11, 14, true));
+        assert_eq!(screen.app.clock.t, s.bar(10));
     }
     #[test]
     fn short_loop_grabs_the_nearest_edge() {
         let mut screen = Screen::new(vec2(960., 680.));
-        let song = Arc::new(Song::load(Path::new("songs/weather.json")).unwrap());
+        // Model a long arrangement so a single bar is narrower than a drag handle.
+        let mut chart = Song::load(Path::new("sample_songs/old-dan-tucker.json")).unwrap();
+        chart.beats_per_bar = 3;
+        chart.sections = vec![(1, "Intro".into()), (81, "Ending".into())];
+        chart.grid = (0..160 * 3).map(|i| i as f64 * 0.3125).collect();
+        chart.duration = 150.;
+        let song = Arc::new(chart);
         screen.app.songs = vec![song.clone()];
-        let y = screen.find("Bridge").unwrap().center().y;
+        let y = screen.find("Ending").unwrap().center().y;
         let x = |bar| 12. + 936. * (song.bar(bar) / song.duration) as f32;
         // Both edges of bar 95 fall within the same seven-pixel grab radius.
         assert!(x(95) - x(94) < 7.);
@@ -798,7 +866,7 @@ mod tests {
     fn right_clicking_a_section_offers_to_loop_it() {
         let mut screen = Screen::new(vec2(1280., 850.));
         let s = screen.app.songs[0].clone();
-        let verse = screen.find("Verse 2").unwrap().center();
+        let verse = screen.find("Verse 1").unwrap().center();
         let right_button = |pos, pressed| {
             vec![
                 Event::PointerMoved(pos),
@@ -812,15 +880,15 @@ mod tests {
         };
         let moved = verse + vec2(300., 3.);
         screen.frame(right_button(verse, true));
-        assert!(screen.find("Loop Verse 2").is_some());
+        assert!(screen.find("Loop Verse 1").is_some());
         screen.frame(vec![Event::PointerMoved(moved)]);
         screen.frame(right_button(moved, false));
-        assert!(screen.find("Loop Verse 2").is_some());
+        assert!(screen.find("Loop Verse 1").is_some());
 
         let grid = pos2(700., 420.);
         screen.frame(right_button(grid, true));
         screen.frame(right_button(grid, false));
-        assert!(screen.find("Loop Verse 2").is_none());
+        assert!(screen.find("Loop Verse 1").is_none());
 
         // Clicks elsewhere on the map only close the menu.
         let other = verse + vec2(400., 0.);
@@ -842,11 +910,11 @@ mod tests {
         screen.frame(click);
         assert_eq!(screen.app.clock.t, 0.);
         assert!(!screen.app.repeat);
-        screen.click_label("Loop Verse 2");
-        assert_eq!((screen.app.a, screen.app.b), (15, 26));
+        screen.click_label("Loop Verse 1");
+        assert_eq!((screen.app.a, screen.app.b), (5, 12));
         assert!(screen.app.repeat);
-        assert_eq!(screen.app.clock.t, s.bar(14));
-        assert!(screen.find("Loop Verse 2").is_none());
+        assert_eq!(screen.app.clock.t, s.bar(4));
+        assert!(screen.find("Loop Verse 1").is_none());
     }
     #[test]
     fn shift_space_flips_the_count_in_for_one_start() {
@@ -880,9 +948,9 @@ mod tests {
     fn notices_leave_the_music_in_place() {
         let mut screen = Screen::new(vec2(1280., 850.));
         let bar = screen.find("BAR").unwrap();
-        screen.app.message = "Saved exports/honey.mp4".into();
+        screen.app.message = "Saved exports/old-dan-tucker.mp4".into();
         screen.app.error = "No audio device".into();
-        assert!(screen.find("Saved exports/honey.mp4").is_some());
+        assert!(screen.find("Saved exports/old-dan-tucker.mp4").is_some());
         assert_eq!(screen.find("BAR").unwrap(), bar);
         screen.click_label("Dismiss");
         assert!(screen.app.error.is_empty() && !screen.app.message.is_empty());
@@ -902,7 +970,7 @@ mod tests {
     }
     #[test]
     fn keyboard_and_seek() {
-        let mut app = App::from_dir(Path::new("songs")).unwrap();
+        let mut app = App::from_dir(Path::new("sample_songs")).unwrap();
         let ctx = Context::default();
         view::setup(&ctx);
         let key = |app: &mut App, key| {
@@ -952,7 +1020,7 @@ mod tests {
     }
     #[test]
     fn seeking_preserves_loop_and_only_repeats_if_end_is_ahead() {
-        let mut app = App::from_dir(Path::new("songs")).unwrap();
+        let mut app = App::from_dir(Path::new("sample_songs")).unwrap();
         app.audio = Audio::disconnected();
         app.a = 3;
         app.b = 6;
@@ -972,7 +1040,7 @@ mod tests {
     }
     #[test]
     fn ctrl_space_restarts_active_loop() {
-        let mut app = App::from_dir(Path::new("songs")).unwrap();
+        let mut app = App::from_dir(Path::new("sample_songs")).unwrap();
         let ctx = Context::default();
         view::setup(&ctx);
         app.audio = Audio::disconnected();
@@ -1001,15 +1069,15 @@ mod tests {
         app.pause();
     }
     #[test]
-    fn refrain_cues() {
-        let song = Song::load("songs/honey.json".as_ref()).unwrap();
-        for t in [71.45, 144.80, 190.55] {
+    fn repeated_lyric_cues() {
+        let song = Song::load("sample_songs/old-dan-tucker.json".as_ref()).unwrap();
+        for t in [19.6, 25.8, 56.7, 93.9, 124.9, 143.5] {
             let l = song
                 .lyrics
                 .iter()
                 .find(|l| l.times[0] <= t && *l.times.last().unwrap() > t)
                 .unwrap();
-            assert_eq!(l.words[l.times.partition_point(|&x| x <= t) - 1], "you’re");
+            assert_eq!(l.words[l.times.partition_point(|&x| x <= t) - 1], "way");
         }
     }
 }

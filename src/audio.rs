@@ -429,7 +429,7 @@ mod tests {
 
     #[test]
     fn metronome_tracks_chart_beats_across_blocks_and_restarts() {
-        let song = Song::load(Path::new("songs/honey.json")).unwrap();
+        let song = Song::load(Path::new("sample_songs/old-dan-tucker.json")).unwrap();
         let bar = song.beats_per_bar;
         for speed in [0.4, 1., 1.25] {
             let rate = RATE as f64 / speed;
@@ -473,7 +473,7 @@ mod tests {
         }
     }
     #[test]
-    #[ignore = "requires the recordings, FFmpeg and SDL_AUDIODRIVER=dummy"]
+    #[ignore = "requires FFmpeg and SDL_AUDIODRIVER=dummy"]
     fn transport() {
         assert_eq!(std::env::var("SDL_AUDIODRIVER").unwrap(), "dummy");
         let mut audio = Audio::new();
@@ -490,7 +490,7 @@ mod tests {
             panic!("playback timeout")
         };
         // The synth must work without decoding or mixing any recording.
-        let mut chart = Song::load(Path::new("songs/honey.json")).unwrap();
+        let mut chart = Song::load(Path::new("sample_songs/old-dan-tucker.json")).unwrap();
         chart.audio = "missing-recording.mp3".into();
         let mut mixer = Mixer::default();
         mixer.toggle_chords_only();
@@ -507,41 +507,39 @@ mod tests {
         audio.send(None);
         mixer.toggle_chords_only();
         audio.set_levels(mixer.levels());
-        for file in ["songs/honey.json", "songs/weather.json"] {
-            let song = Arc::new(Song::load(Path::new(file)).unwrap());
-            let mut p = Play {
-                song: song.clone(),
-                start: 0.,
-                speed: 1.,
-                count: true,
-                repeat: None,
-            };
-            audio.send(Some(p.clone()));
-            wait(&audio, &|c| c.remaining > 0.);
-            wait(&audio, &|c| c.t > 0.1);
-            p.start = 15.6;
-            p.count = false;
-            p.repeat = Some((16., 16.6));
-            p.speed = 0.75;
-            audio.send(Some(p.clone()));
-            wait(&audio, &|c| c.t < 16.);
-            mixer.metronome.enabled = true;
-            mixer.chords.enabled = true;
-            mixer.melody.enabled = true;
-            audio.set_levels(mixer.levels());
-            wait(&audio, &|c| c.t > 16.4);
-            wait(&audio, &|c| {
-                assert!(c.t >= 16., "loop repeated the lead-in");
-                c.t < 16.14
-            });
-            mixer = Mixer::default();
-            audio.set_levels(mixer.levels());
-            audio.send(None);
-            p.repeat = None;
-            p.speed = 0.5;
-            p.start = song.duration - 0.4;
-            audio.send(Some(p));
-            wait(&audio, &|c| c.done);
-        }
+        let song = Arc::new(Song::load(Path::new("sample_songs/old-dan-tucker.json")).unwrap());
+        let mut p = Play {
+            song: song.clone(),
+            start: 0.,
+            speed: 1.,
+            count: true,
+            repeat: None,
+        };
+        audio.send(Some(p.clone()));
+        wait(&audio, &|c| c.remaining > 0.);
+        wait(&audio, &|c| c.t > 0.1);
+        p.start = 15.6;
+        p.count = false;
+        p.repeat = Some((16., 16.6));
+        p.speed = 0.75;
+        audio.send(Some(p.clone()));
+        wait(&audio, &|c| c.t < 16.);
+        mixer.metronome.enabled = true;
+        mixer.chords.enabled = true;
+        mixer.melody.enabled = true;
+        audio.set_levels(mixer.levels());
+        wait(&audio, &|c| c.t > 16.4);
+        wait(&audio, &|c| {
+            assert!(c.t >= 16., "loop repeated the lead-in");
+            c.t < 16.14
+        });
+        mixer = Mixer::default();
+        audio.set_levels(mixer.levels());
+        audio.send(None);
+        p.repeat = None;
+        p.speed = 0.5;
+        p.start = song.duration - 0.4;
+        audio.send(Some(p));
+        wait(&audio, &|c| c.done);
     }
 }

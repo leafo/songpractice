@@ -147,7 +147,7 @@ mod tests {
 
     #[test]
     fn melody_follows_note_boundaries_and_keeps_pitch_at_practice_speeds() {
-        let mut song = Song::load("songs/honey.json".as_ref()).unwrap();
+        let mut song = Song::load("sample_songs/old-dan-tucker.json".as_ref()).unwrap();
         song.notes = vec![(0.1, 0.6, 69), (0.8, 1.3, 57)];
         for speed in [0.4, 1., 1.25] {
             let rate = RATE as f64 / speed;
@@ -174,7 +174,13 @@ mod tests {
 
     #[test]
     fn chart_timing_seeks_and_speed() {
-        let mut song = Song::load("songs/honey.json".as_ref()).unwrap();
+        let mut song = Song::load("sample_songs/old-dan-tucker.json".as_ref()).unwrap();
+        // Exercise the silent lead-in before the first chord attack.
+        for time in &mut song.grid {
+            *time += 0.125;
+        }
+        song.shapes.insert("A".into(), "x02220".into());
+        song.shapes.insert("E".into(), "022100".into());
         song.chords = vec![(1, 1, "A".into()), (1, 3, "E".into())];
         let mut reference = None;
         for speed in [1., 0.4, 1.25] {

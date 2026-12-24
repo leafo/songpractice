@@ -4,11 +4,20 @@
 
 A karaoke-style tool I'm making to practice guitar. It shows chords, lyrics, and vocal notes in sync with a recording.
 
-Run `cargo run --locked` from the repository root.
+Install FFmpeg and run `cargo run` from the repository root.
+
+The player loads `songs/` if it contains a JSON chart and falls back to `sample_songs/` otherwise. To choose another directory, run `cargo run -- --library <directory>`.
 
 ## Adding songs
 
-See the [transcription guide](TRANSCRIBING.md#song-format-v1) for the editable JSON format. In 6/8, set `beats_per_bar` to 6 and `beat_unit` to 8. The metronome and count-in follow the six eighth notes. Older charts default to quarter notes.
+Follow the [transcription guide](TRANSCRIBING.md) to create a chart in `songs/`. Restart the player to load it.
+
+## Checking charts and playback
+
+```sh
+cargo run -- --check sample_songs/*.json
+SDL_AUDIODRIVER=dummy cargo test -- --include-ignored
+```
 
 ## Hotkeys
 

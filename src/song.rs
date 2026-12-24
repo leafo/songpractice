@@ -173,7 +173,7 @@ mod tests {
     use super::*;
     #[test]
     fn count_in_with_long_intro() {
-        let mut song = Song::load(Path::new("songs/honey.json")).unwrap();
+        let mut song = Song::load(Path::new("sample_songs/old-dan-tucker.json")).unwrap();
         let period = song.time(1.) - song.time(0.);
         let lead = song.lead(0.);
         for time in &mut song.grid {
@@ -185,21 +185,39 @@ mod tests {
 
     #[test]
     fn eighth_note_meter() {
-        let song = Song::load(Path::new("songs/neutral-milk-hotel-aeroplane.json")).unwrap();
+        let path =
+            std::env::temp_dir().join(format!("songpractice-meter-{}.json", std::process::id()));
+        std::fs::write(
+            &path,
+            r#"{
+            "version":1,"title":"Meter test","artist":"","key":"G","duration":3.0,
+            "audio":"unused","beats_per_bar":6,"beat_unit":8,
+            "shapes":{"N.C.":"xxxxxx"},"sections":[[1,"Intro"]],"chords":[[1,1,"N.C."]],
+            "beats":[[0,0.25,0.5,0.76,1.01,1.27],[1.52,1.77,2,2.26,2.5,2.75]],
+            "lyrics":[],"notes":[]
+        }"#,
+        )
+        .unwrap();
+        let song = Song::load(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
         assert_eq!((song.beats_per_bar, song.beat_unit), (6, 8));
-        assert!((song.count(0.) - (song.time(6.) - song.time(0.))).abs() < 1e-5);
+        assert_eq!(song.count(0.), 1.5);
+        assert_eq!(song.bar(1), song.time(6.));
+        check_grid(&song);
     }
 
     #[test]
-    fn transcriptions() {
-        for f in ["songs/honey.json", "songs/weather.json"] {
-            let s = Song::load(Path::new(f)).unwrap();
-            assert_eq!(s.beat_unit, 4);
-            for i in -40..(s.grid.len() as i32 + 1) * 10 {
-                let k = i as f64 / 10.;
-                assert!((s.beat(s.time(k)) - k).abs() < 1e-8);
-            }
-            assert!(s.count(0.) > 2.);
+    fn sample_chart() {
+        let song = Song::load(Path::new("sample_songs/old-dan-tucker.json")).unwrap();
+        assert_eq!((song.beats_per_bar, song.beat_unit), (4, 4));
+        check_grid(&song);
+    }
+
+    fn check_grid(s: &Song) {
+        for i in -40..(s.grid.len() as i32 + 1) * 10 {
+            let k = i as f64 / 10.;
+            assert!((s.beat(s.time(k)) - k).abs() < 1e-8);
         }
+        assert!((s.count(0.) - (s.bar(1) - s.grid[0])).abs() < 0.1);
     }
 }

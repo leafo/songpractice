@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare a draft and optional listening clips. Musical decisions stay with the transcriber."""
+"""Create a song chart draft and optional listening clips from a recording."""
 import argparse
 import json
 import os
@@ -53,6 +53,7 @@ def main():
         parser.error("Invalid slug")
     audio = args.audio.resolve(strict=True)
     target = ROOT / "songs" / (args.slug + ".json")
+    target.parent.mkdir(exist_ok=True)
     draft = target.with_suffix(".json.draft")
     if target.exists() or draft.exists():
         parser.error(f"Song or draft already exists for {args.slug}")

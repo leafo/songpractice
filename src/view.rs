@@ -479,8 +479,8 @@ mod tests {
 
     #[test]
     fn count_in_holds_the_selected_position_only_in_the_player() {
-        let song = Song::load("songs/honey.json".as_ref()).unwrap();
-        for t in [0., song.bar(82), 190.55] {
+        let song = Song::load("sample_songs/old-dan-tucker.json".as_ref()).unwrap();
+        for t in [0., song.bar(8), 22.6] {
             let count = song.count(t);
             for remaining in [count, count / 2., 0.01, 0.] {
                 let clock = Clock {
@@ -496,29 +496,29 @@ mod tests {
 
     #[test]
     fn short_rests_keep_the_next_lyric_visible() {
-        let song = Song::load("songs/honey.json".as_ref()).unwrap();
-        let mut checked = 0;
-        for (i, line) in song.lyrics.iter().enumerate() {
-            if line.words.last().unwrap() == "much" {
-                let end = *line.times.last().unwrap();
-                let next = &song.lyrics[i + 1];
-                assert!(preview_next(line, next));
-                assert_eq!(lyric_display(&song.lyrics, end - 0.01), (i, true));
-                for t in [end, end + 0.1, next.times[0] - 0.01, next.times[0]] {
-                    assert_eq!(lyric_display(&song.lyrics, t), (i + 1, true));
-                }
-                checked += 1;
+        let song = Song::load("sample_songs/old-dan-tucker.json".as_ref()).unwrap();
+        let mut lines = song.lyrics;
+        // A rest beyond the normal lead-in should retain the next preview.
+        let end = *lines[0].times.last().unwrap();
+        let shift = end + 6. - lines[1].times[0];
+        for line in &mut lines[1..] {
+            for time in &mut line.times {
+                *time += shift;
             }
         }
-        assert_eq!(checked, 5);
+        assert!(preview_next(&lines[0], &lines[1]));
+        assert_eq!(lyric_display(&lines, end - 0.01), (0, true));
+        for t in [end, end + 0.1, end + 5.99, end + 6.] {
+            assert_eq!(lyric_display(&lines, t), (1, true));
+        }
     }
 
     #[test]
     fn solo_shows_section_until_vocal_lead_in() {
-        let song = Song::load("songs/weather.json".as_ref()).unwrap();
-        let (i, show) = lyric_display(&song.lyrics, 90.);
+        let song = Song::load("sample_songs/old-dan-tucker.json".as_ref()).unwrap();
+        let (i, show) = lyric_display(&song.lyrics, 1.);
         assert!(!show);
-        assert_eq!(lyric_display(&song.lyrics, 100.), (i, true));
+        assert_eq!(lyric_display(&song.lyrics, 3.), (i, true));
         assert_eq!(
             lyric_display(&song.lyrics, song.duration),
             (song.lyrics.len(), false)
