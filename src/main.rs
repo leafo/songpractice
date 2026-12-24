@@ -117,7 +117,7 @@ struct App {
     resume: bool,
     grid_drag: Option<(f64, f32)>,
     map_drag: Option<MapDrag>,
-    export: Option<(std::process::Child, PathBuf)>,
+    export: Option<export::Job>,
     message: String,
 }
 impl App {
@@ -293,12 +293,7 @@ impl App {
             output = dir.join(format!("{stem}-{n}.mp4"));
             n += 1;
         }
-        let child = std::process::Command::new(std::env::current_exe()?)
-            .arg("--export")
-            .arg(&song.path)
-            .arg(&output)
-            .spawn()?;
-        self.export = Some((child, output));
+        self.export = Some(export::Job::start(&song.path, output)?);
         self.message.clear();
         Ok(())
     }
@@ -397,14 +392,14 @@ impl eframe::App for App {
                 }
             }
         }
-        if let Some((child, out)) = &mut self.export {
+        if let Some(job) = &mut self.export {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(300));
-            match child.try_wait() {
+            match job.child.try_wait() {
                 Ok(None) => {}
                 status => {
                     self.message = if status.is_ok_and(|r| r.is_some_and(|s| s.success())) {
-                        format!("Saved {}", export_name(out))
+                        format!("Saved {}", export_name(&job.output))
                     } else {
                         "Export failed. Check the terminal for FFmpeg errors.".into()
                     };

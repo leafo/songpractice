@@ -11,13 +11,56 @@ use eframe::{
     glow::{self, HasContext},
 };
 use std::{
-    io::Write,
-    path::Path,
-    process::{Command, Stdio},
-    sync::Arc,
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
 };
 const WIDTH: u32 = 1280;
 const FPS: u32 = 30;
+
+const PROGRESS_ENV: &str = "SONGPRACTICE_EXPORT_PROGRESS";
+
+pub struct Job {
+    pub child: Child,
+    pub output: PathBuf,
+    progress: Arc<AtomicU8>,
+}
+
+impl Job {
+    pub fn start(chart: &Path, output: PathBuf) -> Result<Self> {
+        let mut child = Command::new(std::env::current_exe()?)
+            .arg("--export")
+            .arg(chart)
+            .arg(&output)
+            .env(PROGRESS_ENV, "1")
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let pipe = child.stdout.take().unwrap();
+        let progress = Arc::new(AtomicU8::new(0));
+        let latest = progress.clone();
+        // Only the reader waits on the renderer. The UI samples the latest value.
+        std::thread::spawn(move || {
+            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                if let Ok(percent @ 0..=100) = line.parse::<u8>() {
+                    latest.store(percent, Ordering::Relaxed);
+                }
+            }
+        });
+        Ok(Self {
+            child,
+            output,
+            progress,
+        })
+    }
+
+    pub fn percent(&self) -> u8 {
+        self.progress.load(Ordering::Relaxed)
+    }
+}
 
 fn chapters(song: &Song, duration: f64, mut writer: impl Write) -> Result<()> {
     writeln!(writer, ";FFMETADATA1")?;
@@ -169,6 +212,8 @@ pub fn render(song: Arc<Song>, dest: &Path, limit: Option<f64>, preview: bool) -
         } else {
             (duration * FPS as f64).ceil() as usize
         };
+        let report = !preview && std::env::var_os(PROGRESS_ENV).is_some();
+        let mut last_percent = 0;
         for i in 0..frames {
             let t = i as f64 / FPS as f64 - count;
             let clock = Clock {
@@ -218,6 +263,14 @@ pub fn render(song: Arc<Song>, dest: &Path, limit: Option<f64>, preview: bool) -
             };
             if pipe.write_all(&pixels).is_err() {
                 break;
+            }
+            if report {
+                let percent = (i + 1) * 100 / frames;
+                if percent != last_percent {
+                    // Closing the player should not abort a running export.
+                    let _ = writeln!(std::io::stdout(), "{percent}");
+                    last_percent = percent;
+                }
             }
         }
         drop(pipe);

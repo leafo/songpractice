@@ -645,6 +645,7 @@ impl App {
                     if let Err(e) = self.start_export() {
                         self.message = e.to_string();
                     }
+                    ui.ctx().request_repaint();
                     ui.close();
                 }
             },
@@ -861,18 +862,38 @@ impl App {
     }
 
     pub fn notices(&mut self, ctx: &Context) {
-        let exporting = self
-            .export
-            .as_ref()
-            .map(|(_, path)| format!("Exporting {}", super::export_name(path)));
-        if exporting.is_none() && self.message.is_empty() && self.error.is_empty() {
+        if self.export.is_none() && self.message.is_empty() && self.error.is_empty() {
             return;
         }
         Area::new(Id::new("notices"))
             .anchor(Align2::LEFT_BOTTOM, vec2(12., -12.))
             .show(ctx, |ui| {
-                if let Some(text) = exporting {
-                    menu_frame().show(ui, |ui| ui.label(RichText::new(text).color(WHITE)));
+                if let Some(job) = &self.export {
+                    menu_frame().show(ui, |ui| {
+                        let percent = job.percent();
+                        let status = if percent == 100 {
+                            "Finalizing"
+                        } else {
+                            "Exporting"
+                        };
+                        ui.set_width(320.);
+                        ui.horizontal(|ui| {
+                            let name = format!("{status} {}", super::export_name(&job.output));
+                            ui.add_sized(
+                                [268., 20.],
+                                Label::new(RichText::new(&name).color(WHITE)).truncate(),
+                            )
+                            .on_hover_text(name);
+                            if percent < 100 {
+                                ui.colored_label(MINT, format!("{percent}%"));
+                            }
+                        });
+                        ui.add(
+                            ProgressBar::new(f32::from(percent) / 100.)
+                                .fill(MINT)
+                                .desired_height(6.),
+                        );
+                    });
                 }
                 for (text, color) in [(&mut self.message, MINT), (&mut self.error, GOLD)] {
                     if text.is_empty() {
