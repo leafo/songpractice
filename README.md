@@ -37,3 +37,4 @@ SDL_AUDIODRIVER=dummy cargo test -- --include-ignored
 | F | Toggle fullscreen |
 | F1 | Toggle the help screen |
 | F2 | Toggle the mixer |
+| F3 | Toggle practice aids |

@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use toolbar::{MapDrag, SHORTCUTS_MENU, SOUND_MENU, toggle_fullscreen};
+use toolbar::{AIDS_MENU, MapDrag, SHORTCUTS_MENU, SOUND_MENU, toggle_fullscreen};
 use view::BG;
 
 fn check_song(path: &Path) -> Result<()> {
@@ -106,6 +106,7 @@ struct App {
     clock: Clock,
     playing: bool,
     mix: Mixer,
+    hidden: view::HiddenAids,
     // Shift+Space can start a count-in while the count-in setting is off.
     extra_count: bool,
     speed: u32,
@@ -187,6 +188,7 @@ impl App {
             clock: Clock::default(),
             playing: false,
             mix: Mixer::default(),
+            hidden: view::HiddenAids::default(),
             extra_count: false,
             speed: 100,
             zoom: 1.,
@@ -426,7 +428,9 @@ impl App {
         };
         let old_mix = self.mix;
         let menu_open = Popup::is_any_open(ui.ctx());
-        if pressed(Key::F2) {
+        if pressed(Key::F3) {
+            Popup::toggle_id(ui.ctx(), Id::new(AIDS_MENU));
+        } else if pressed(Key::F2) {
             Popup::toggle_id(ui.ctx(), Id::new(SOUND_MENU));
         } else if pressed(Key::F1) {
             Popup::toggle_id(ui.ctx(), Id::new(SHORTCUTS_MENU));
@@ -462,6 +466,7 @@ impl App {
                     self.clock,
                     self.zoom,
                     view::CountInMotion::Stationary,
+                    self.hidden,
                 );
                 // Finish the old song's entire frame before switching the transport and view together.
                 if selected != self.index {
@@ -743,6 +748,41 @@ mod tests {
         fn is_open(&self, menu: &str) -> bool {
             Popup::is_id_open(&self.ctx, Id::new(menu))
         }
+    }
+
+    #[test]
+    fn practice_aids_hide_cues_without_changing_playback() {
+        let mut screen = Screen::new(vec2(960., 680.));
+        screen.app.seek(6.);
+        screen.app.play(false);
+        let mix = screen.app.mix;
+        let bar = screen.find("BAR").unwrap();
+        assert!(screen.find("Now").is_some() && screen.find("D4").is_some());
+        assert!(screen.find("G").is_some() && screen.find("D").is_some());
+        screen.key(Key::F3);
+        assert!(screen.is_open(AIDS_MENU));
+        screen.click_label("Hide vocal melody and timed lyrics");
+        assert!(screen.find("D4").is_none() && screen.find("Now").is_none());
+        let karaoke = |screen: &mut Screen| {
+            screen
+                .frame(vec![])
+                .iter()
+                .any(|(label, _)| label.contains("Tucker's"))
+        };
+        assert!(karaoke(&mut screen));
+        screen.click_label("Hide all lyrics");
+        assert!(!karaoke(&mut screen));
+        screen.click_label("Hide next chord");
+        assert!(screen.find("G").is_some() && screen.find("NEXT").is_none());
+        assert!(screen.find("D").is_none());
+        screen.click_label("Hide all chords");
+        screen.key(Key::F3);
+        assert!(!screen.is_open(AIDS_MENU));
+        assert!(screen.find("G").is_none() && screen.find("PLAY").is_none());
+        assert_eq!(screen.find("BAR"), Some(bar));
+        assert!(screen.app.playing && screen.app.mix == mix);
+        screen.app.play(true);
+        assert!(screen.find("COUNT-IN").is_some() && screen.find("Start on G").is_none());
     }
 
     #[test]

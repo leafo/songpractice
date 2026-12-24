@@ -238,6 +238,7 @@ pub fn render(song: Arc<Song>, dest: &Path, limit: Option<f64>, preview: bool) -
                             clock,
                             1.,
                             view::CountInMotion::Scrolling,
+                            view::HiddenAids::default(),
                         )
                     }
                 },

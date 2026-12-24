@@ -180,7 +180,23 @@ impl CountInMotion {
     }
 }
 
-pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, motion: CountInMotion) {
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct HiddenAids {
+    pub vocal_cues: bool,
+    pub lyrics: bool,
+    pub next_chord: bool,
+    pub chords: bool,
+}
+
+pub fn draw(
+    p: &Painter,
+    r: Rect,
+    s: &Song,
+    clock: Clock,
+    zoom: f32,
+    motion: CountInMotion,
+    hidden: HiddenAids,
+) {
     let (x, y) = (r.width() / 1280., r.height() / 720.);
     let cv = Canvas {
         p: p.with_clip_rect(r),
@@ -203,12 +219,23 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, motion: Cou
         .chords
         .partition_point(|&(n, k, _)| (n - 1) * s.beats_per_bar + k - 1 <= b)
         - 1;
+    // Filter the header and timeline together so the grid cannot give away a chord.
+    let chords: &[_] = if hidden.chords {
+        &[]
+    } else if hidden.next_chord {
+        &s.chords[..=j]
+    } else {
+        &s.chords[..]
+    };
     v.fill(r, 0., BG);
     for (i, xx, col, label) in [
         (j, 38., MINT, if counting { "GET READY" } else { "PLAY" }),
         (j + 1, 464., WHITE, "NEXT"),
     ] {
-        if let Some((_, _, name)) = s.chords.get(i) {
+        if hidden.chords || (i > j && hidden.next_chord) {
+            continue;
+        }
+        if let Some((_, _, name)) = chords.get(i) {
             v.txt(xx, 38., left, label, 18., col);
             v.txt(xx, 99., left, name, 68., col);
             v.diagram(xx + 238., &s.shapes[name], col);
@@ -216,8 +243,11 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, motion: Cou
             v.txt(xx, 84., left, "Final chord", 32., GREY)
         }
     }
-    for x in [426., 852.] {
-        v.line((x, 25.), (x, 137.), 2., GRID)
+    if !hidden.chords {
+        v.line((852., 25.), (852., 137.), 2., GRID);
+        if !hidden.next_chord {
+            v.line((426., 25.), (426., 137.), 2., GRID);
+        }
     }
     v.txt(890., 43., left, &s.title, 29., WHITE);
     v.txt(
@@ -246,7 +276,8 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, motion: Cou
         MINT,
     );
     v.fill(v.rect(0., 158., 1280., 397.), 0., PANEL);
-    let mut pitches: Vec<_> = s.notes.iter().map(|n| n.2).collect();
+    let notes: &[_] = if hidden.vocal_cues { &[] } else { &s.notes };
+    let mut pitches: Vec<_> = notes.iter().map(|n| n.2).collect();
     pitches.sort_unstable();
     pitches.dedup();
     let lo = *pitches.first().unwrap_or(&48) as f32;
@@ -288,7 +319,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, motion: Cou
             v.p.circle_filled(v.pt(x + 10., 249.), 2. * v.k, GREY);
         }
     }
-    for (i, (_, _, name)) in s.chords.iter().enumerate() {
+    for (i, (_, _, name)) in chords.iter().enumerate() {
         let a = pos(s.chord(i));
         if a > 1280. {
             break;
@@ -320,7 +351,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, motion: Cou
             if on { MINT } else { WHITE },
         );
     }
-    for &(a, z, m) in &s.notes {
+    for &(a, z, m) in notes {
         let l = at(a);
         let end = at(z);
         if end < 0. || l > 1280. {
@@ -337,7 +368,12 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, motion: Cou
         );
     }
     let mut right = -10000.;
-    for line in &s.lyrics {
+    let timed_lyrics: &[_] = if hidden.vocal_cues || hidden.lyrics {
+        &[]
+    } else {
+        &s.lyrics
+    };
+    for line in timed_lyrics {
         if at(*line.times.last().unwrap()) < -300. || at(line.times[0]) > 1500. {
             continue;
         }
@@ -417,6 +453,9 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, motion: Cou
                 if k == step { BG } else { WHITE },
             );
         }
+        if hidden.chords {
+            return;
+        }
         v.txt(
             640.,
             625.,
@@ -425,6 +464,9 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, motion: Cou
             45.,
             MINT,
         );
+        return;
+    }
+    if hidden.lyrics {
         return;
     }
     let (idx, show_line) = lyric_display(&s.lyrics, t);
@@ -457,7 +499,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, motion: Cou
             640.,
             615.,
             mid,
-            if j + 1 == s.chords.len() {
+            if !hidden.chords && j + 1 == s.chords.len() {
                 "Let it ring"
             } else if label.contains("Verse") || label.contains("Refrain") {
                 "Instrumental"
