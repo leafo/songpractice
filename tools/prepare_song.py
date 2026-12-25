@@ -47,6 +47,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("audio", type=Path)
     parser.add_argument("slug", help="new song name using letters, digits, - or _")
+    parser.add_argument("--capo", type=int, choices=range(13), default=0, help="default guitar capo fret (0 for off)")
     parser.add_argument("--clips", action="store_true", help="also write overlapping WAVs in a temporary directory")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", args.slug):
@@ -60,7 +61,7 @@ def main():
     tags, duration = probe(audio)
     song = dict(version=1, title=tags.get("title", audio.stem), artist=tags.get("artist", ""),
                 audio=os.path.relpath(audio, target.parent), duration=duration,
-                key="", beats_per_bar=None, beat_unit=4, shapes={}, sections=[], chords=[], beats=[],
+                key="", capo=args.capo, beats_per_bar=None, beat_unit=4, shapes={}, sections=[], chords=[], beats=[],
                 lyrics=[], notes=[])
     with draft.open("x", encoding="utf-8") as handle:
         json.dump(song, handle, ensure_ascii=False, indent=2)

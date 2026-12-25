@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use serde::Deserialize;
 use std::{
     collections::HashMap,
@@ -23,6 +23,8 @@ pub struct Song {
     pub artist: String,
     pub audio: PathBuf,
     pub key: String,
+    #[serde(default)]
+    pub capo: usize,
     pub duration: f64,
     pub beats_per_bar: usize,
     #[serde(default = "quarter_note")]
@@ -42,6 +44,10 @@ impl Song {
         ensure!(
             !s.title.trim().is_empty() && !s.key.trim().is_empty(),
             "Missing title or key"
+        );
+        ensure!(
+            s.capo <= crate::guitar::MAX_CAPO,
+            "Capo must be between 0 and 12"
         );
         s.path = path.to_path_buf();
         s.audio = path.parent().unwrap().join(&s.audio);
@@ -85,7 +91,13 @@ impl Song {
                 (1..=s.beats.len()).contains(bar) && (1..=s.beats[*bar - 1].len()).contains(k),
                 "Unknown beat"
             );
-            let shape = s.shapes.get(name).context("Missing chord shape")?;
+            ensure!(
+                s.shapes.contains_key(name),
+                "Missing chord shape for {name}"
+            );
+        }
+        // Additional chart shapes may be selected when the capo changes.
+        for (name, shape) in &s.shapes {
             ensure!(
                 shape.len() == 6 && shape.bytes().all(|x| x == b'x' || x.is_ascii_digit()),
                 "Invalid shape {name}"

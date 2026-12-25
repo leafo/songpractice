@@ -288,10 +288,10 @@ fn menu_item(ui: &mut Ui, text: &str, key: &str, enabled: bool) -> bool {
     .clicked()
 }
 
-fn bar_stepper(ui: &mut Ui, value: &mut usize, range: std::ops::RangeInclusive<usize>) {
+fn stepper(ui: &mut Ui, value: &mut usize, range: std::ops::RangeInclusive<usize>) {
     let (min, max) = (*range.start(), *range.end());
     if ui.button("−").clicked() {
-        *value = (*value - 1).max(min);
+        *value = value.saturating_sub(1).max(min);
     }
     ui.add(DragValue::new(value).range(range));
     if ui.button("+").clicked() {
@@ -624,9 +624,9 @@ impl App {
                 let old = (self.a, self.b);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Bars").color(GREY));
-                    bar_stepper(ui, &mut self.a, 1..=self.b);
+                    stepper(ui, &mut self.a, 1..=self.b);
                     ui.label(RichText::new("to").color(GREY));
-                    bar_stepper(ui, &mut self.b, self.a..=s.bars());
+                    stepper(ui, &mut self.b, self.a..=s.bars());
                 });
                 if old != (self.a, self.b) && self.repeat {
                     self.start_loop();
@@ -676,6 +676,34 @@ impl App {
                         }
                     });
                 });
+                let song = &self.songs[self.index];
+                let guitar = &mut self.guitars[self.index];
+                let mut capo = guitar.capo;
+                ui.horizontal(|ui| {
+                    ui.add_space(10.);
+                    ui.label(RichText::new("Capo").color(WHITE));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.allocate_ui_with_layout(
+                            vec2(116., 32.),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                stepper(ui, &mut capo, 0..=crate::guitar::MAX_CAPO);
+                            },
+                        );
+                    });
+                });
+                if menu_item(
+                    ui,
+                    "Reset capo",
+                    &format!("Chart · {}", song.capo),
+                    capo != song.capo,
+                ) {
+                    capo = song.capo;
+                }
+                if capo != guitar.capo {
+                    *guitar = crate::guitar::Guitar::new(song, capo);
+                }
+                ui.separator();
                 if menu_item(ui, "Fullscreen", "F", true) {
                     toggle_fullscreen(ui.ctx());
                     ui.close();

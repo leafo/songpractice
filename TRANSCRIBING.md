@@ -67,6 +67,7 @@ Times are seconds from the start of the recording, including leading silence and
 | --- | --- |
 | version | 1 |
 | title, artist, key | Display names and major key root |
+| capo | Optional default guitar capo fret, 0–12. Omitted or 0 means off. |
 | audio | Path relative to the JSON file |
 | duration | Recording length in seconds |
 | beats_per_bar | Meter numerator, constant for the song |
@@ -77,3 +78,5 @@ Times are seconds from the start of the recording, including leading silence and
 | shapes | Chord symbol to six characters, low E through high E. Use x for muted, 0 for open, 1–9 for frets. |
 | lyrics | Each line has a words array and a times array with one start per word plus the final release time. |
 | notes | Triples of note start, release and MIDI pitch. Middle C is 60. Multiple notes can belong to a word. |
+
+Use `--capo 2` when preparing a draft for fret 2. Keep the key, chord symbols, shapes and melody in concert pitch. For example, an A chord with capo 2 displays a G shape. Include the original A fingering for the synth. You can also supply a G fingering in `shapes` to override the built-in diagram. Check unusual chords and slash bass notes at the intended fret. If no suitable diagram fits, the player shows just the transposed symbol.

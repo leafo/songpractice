@@ -8,9 +8,11 @@ Install FFmpeg and run `cargo run` from the repository root.
 
 The player loads `songs/` if it contains a JSON chart and falls back to `sample_songs/` otherwise. To choose another directory, run `cargo run -- --library <directory>`.
 
+Use **More → Capo** to change guitar shapes without changing the audio. The app remembers the fret per song until you quit. **Reset capo** restores the chart setting. Video exports use the selected fret.
+
 ## Adding songs
 
-Follow the [transcription guide](TRANSCRIBING.md) to create a chart in `songs/`. Restart the player to load it.
+Follow the [transcription guide](TRANSCRIBING.md) to create a chart in `songs/`. Set `"capo": 2` for a default capo at fret 2, or omit it for no capo. Write keys and chords at concert pitch. Restart the player to load the chart.
 
 ## Checking charts and playback
 

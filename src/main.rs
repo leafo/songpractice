@@ -1,5 +1,6 @@
 mod audio;
 mod export;
+mod guitar;
 mod mixer;
 mod song;
 mod synth;
@@ -102,6 +103,7 @@ fn export_name(path: &std::path::Path) -> String {
 struct App {
     songs: Vec<Arc<Song>>,
     index: usize,
+    guitars: Vec<guitar::Guitar>,
     audio: Audio,
     clock: Clock,
     playing: bool,
@@ -182,6 +184,10 @@ impl App {
     fn new(songs: Vec<Arc<Song>>) -> Self {
         let b = songs[0].sections.get(1).map_or(1, |e| e.0 - 1);
         Self {
+            guitars: songs
+                .iter()
+                .map(|s| guitar::Guitar::new(s, s.capo))
+                .collect(),
             songs,
             index: 0,
             audio: Audio::new(),
@@ -295,7 +301,11 @@ impl App {
             output = dir.join(format!("{stem}-{n}.mp4"));
             n += 1;
         }
-        self.export = Some(export::Job::start(&song.path, output)?);
+        self.export = Some(export::Job::start(
+            &song.path,
+            output,
+            self.guitars[self.index].capo,
+        )?);
         self.message.clear();
         Ok(())
     }
@@ -465,8 +475,11 @@ impl App {
                     s,
                     self.clock,
                     self.zoom,
-                    view::CountInMotion::Stationary,
-                    self.hidden,
+                    view::Display {
+                        guitar: &self.guitars[self.index],
+                        motion: view::CountInMotion::Stationary,
+                        hidden: self.hidden,
+                    },
                 );
                 // Finish the old song's entire frame before switching the transport and view together.
                 if selected != self.index {
@@ -748,6 +761,28 @@ mod tests {
         fn is_open(&self, menu: &str) -> bool {
             Popup::is_id_open(&self.ctx, Id::new(menu))
         }
+    }
+
+    #[test]
+    fn capo_changes_live_and_resets_to_the_chart_default() {
+        let mut screen = Screen::new(vec2(960., 680.));
+        let mut song = Song::load("sample_songs/old-dan-tucker.json".as_ref()).unwrap();
+        song.capo = 2;
+        screen.app = App::new(vec![Arc::new(song)]);
+        screen.app.audio = Audio::disconnected();
+        screen.app.seek(6.);
+        screen.app.play(false);
+        assert!(screen.find("Capo 2 · F shapes").is_some());
+        assert!(screen.find("F").is_some() && screen.find("C").is_some());
+        screen.click(pos2(928., 32.));
+        screen.click_label("+");
+        assert!(screen.find("Capo 3 · E shapes").is_some());
+        assert!(screen.app.playing && screen.app.clock.t == 6.);
+        screen.click_label("Reset capo");
+        screen.key(Key::Escape);
+        screen.app.play(true);
+        assert!(screen.find("Start on F").is_some());
+        assert_eq!(screen.app.songs[0].key, "G");
     }
 
     #[test]

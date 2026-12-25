@@ -22,6 +22,7 @@ use std::{
 const WIDTH: u32 = 1280;
 const FPS: u32 = 30;
 
+const CAPO_ENV: &str = "SONGPRACTICE_EXPORT_CAPO";
 const PROGRESS_ENV: &str = "SONGPRACTICE_EXPORT_PROGRESS";
 
 pub struct Job {
@@ -31,12 +32,13 @@ pub struct Job {
 }
 
 impl Job {
-    pub fn start(chart: &Path, output: PathBuf) -> Result<Self> {
+    pub fn start(chart: &Path, output: PathBuf, capo: usize) -> Result<Self> {
         let mut child = Command::new(std::env::current_exe()?)
             .arg("--export")
             .arg(chart)
             .arg(&output)
             .env(PROGRESS_ENV, "1")
+            .env(CAPO_ENV, capo.to_string())
             .stdout(Stdio::piped())
             .spawn()?;
         let pipe = child.stdout.take().unwrap();
@@ -108,6 +110,12 @@ impl Drop for Temp {
 
 pub fn render(song: Arc<Song>, dest: &Path, limit: Option<f64>, preview: bool) -> Result<()> {
     ensure!(!dest.exists(), "File already exists: {}", dest.display());
+    let capo = std::env::var(CAPO_ENV)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .filter(|&n| n <= crate::guitar::MAX_CAPO)
+        .unwrap_or(song.capo);
+    let guitar = crate::guitar::Guitar::new(&song, capo);
     let height = if preview { 850 } else { 720 };
     let sdl = sdl2::init().map_err(|e| anyhow!(e))?;
     let video = sdl.video().map_err(|e| anyhow!(e))?;
@@ -237,8 +245,11 @@ pub fn render(song: Arc<Song>, dest: &Path, limit: Option<f64>, preview: bool) -
                             &song,
                             clock,
                             1.,
-                            view::CountInMotion::Scrolling,
-                            view::HiddenAids::default(),
+                            view::Display {
+                                guitar: &guitar,
+                                motion: view::CountInMotion::Scrolling,
+                                hidden: view::HiddenAids::default(),
+                            },
                         )
                     }
                 },

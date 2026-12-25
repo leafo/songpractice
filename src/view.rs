@@ -188,15 +188,18 @@ pub struct HiddenAids {
     pub chords: bool,
 }
 
-pub fn draw(
-    p: &Painter,
-    r: Rect,
-    s: &Song,
-    clock: Clock,
-    zoom: f32,
-    motion: CountInMotion,
-    hidden: HiddenAids,
-) {
+pub struct Display<'a> {
+    pub guitar: &'a crate::guitar::Guitar,
+    pub motion: CountInMotion,
+    pub hidden: HiddenAids,
+}
+
+pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Display<'_>) {
+    let Display {
+        guitar,
+        motion,
+        hidden,
+    } = display;
     let (x, y) = (r.width() / 1280., r.height() / 720.);
     let cv = Canvas {
         p: p.with_clip_rect(r),
@@ -236,9 +239,19 @@ pub fn draw(
             continue;
         }
         if let Some((_, _, name)) = chords.get(i) {
+            let (name, shape) = guitar.chord(name);
             v.txt(xx, 38., left, label, 18., col);
-            v.txt(xx, 99., left, name, 68., col);
-            v.diagram(xx + 238., &s.shapes[name], col);
+            v.txt(
+                xx,
+                99.,
+                left,
+                name,
+                68f32.min(310. / name.chars().count().max(1) as f32),
+                col,
+            );
+            if let Some(shape) = shape {
+                v.diagram(xx + 238., shape, col);
+            }
         } else {
             v.txt(xx, 84., left, "Final chord", 32., GREY)
         }
@@ -269,9 +282,20 @@ pub fn draw(
         18.,
         GREY,
     );
-    v.fill(v.rect(890., 120., 350., 5.), 2., GRID);
+    if guitar.capo != 0 {
+        v.txt(
+            890.,
+            119.,
+            left,
+            &format!("Capo {} · {} shapes", guitar.capo, guitar.key),
+            17.,
+            MINT,
+        );
+    }
+    let progress_y = if guitar.capo == 0 { 120. } else { 141. };
+    v.fill(v.rect(890., progress_y, 350., 5.), 2., GRID);
     v.fill(
-        v.rect(890., 120., 350. * (t / s.duration) as f32, 5.),
+        v.rect(890., progress_y, 350. * (t / s.duration) as f32, 5.),
         2.,
         MINT,
     );
@@ -346,7 +370,7 @@ pub fn draw(
             (a + 14.).max(HEAD + 13.).min(z - 85.).max(a + 5.),
             192.,
             left,
-            name,
+            guitar.chord(name).0,
             33f32.min((z - a) * 0.42),
             if on { MINT } else { WHITE },
         );
@@ -460,7 +484,7 @@ pub fn draw(
             640.,
             625.,
             mid,
-            &format!("Start on {}", s.chords[j].2),
+            &format!("Start on {}", guitar.chord(&s.chords[j].2).0),
             45.,
             MINT,
         );
