@@ -223,28 +223,28 @@ impl CountInMotion {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq)]
-pub struct HiddenAids {
-    pub vocal_cues: bool,
-    pub lyrics: bool,
-    pub next_chord: bool,
-    pub chords: bool,
+#[derive(Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PracticeAids {
+    pub visual_metronome: bool,
+    pub hide_vocal_cues: bool,
+    pub hide_lyrics: bool,
+    pub hide_next_chord: bool,
+    pub hide_chords: bool,
 }
 
 pub struct Display<'a> {
     pub guitar: &'a crate::guitar::Guitar,
     pub motion: CountInMotion,
-    pub hidden: HiddenAids,
-    pub visual_metronome: bool,
+    pub aids: PracticeAids,
 }
 
 pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Display<'_>) {
     let Display {
         guitar,
         motion,
-        hidden,
-        visual_metronome,
+        aids,
     } = display;
+    let visual_metronome = aids.visual_metronome;
     let (x, y) = (r.width() / 1280., r.height() / 720.);
     let cv = Canvas {
         p: p.with_clip_rect(r),
@@ -268,9 +268,9 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
         .partition_point(|&(n, k, _)| (n - 1) * s.beats_per_bar + k - 1 <= b)
         - 1;
     // Filter the header and timeline together so the grid cannot give away a chord.
-    let chords: &[_] = if hidden.chords {
+    let chords: &[_] = if aids.hide_chords {
         &[]
-    } else if hidden.next_chord {
+    } else if aids.hide_next_chord {
         &s.chords[..=j]
     } else {
         &s.chords[..]
@@ -280,7 +280,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
         (j, 38., MINT, if counting { "GET READY" } else { "PLAY" }),
         (j + 1, 464., WHITE, "NEXT"),
     ] {
-        if hidden.chords || (i > j && hidden.next_chord) {
+        if aids.hide_chords || (i > j && aids.hide_next_chord) {
             continue;
         }
         if let Some((_, _, name)) = chords.get(i) {
@@ -301,9 +301,9 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             v.txt(xx, 84., left, "Final chord", 32., GREY)
         }
     }
-    if !hidden.chords {
+    if !aids.hide_chords {
         v.line((852., 25.), (852., 137.), 2., GRID);
-        if !hidden.next_chord {
+        if !aids.hide_next_chord {
             v.line((426., 25.), (426., 137.), 2., GRID);
         }
     }
@@ -358,7 +358,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
         );
     }
     v.fill(v.rect(0., 158., 1280., 397.), 0., PANEL);
-    let notes: &[_] = if hidden.vocal_cues { &[] } else { &s.notes };
+    let notes: &[_] = if aids.hide_vocal_cues { &[] } else { &s.notes };
     let mut pitches: Vec<_> = notes.iter().map(|n| n.2).collect();
     pitches.sort_unstable();
     pitches.dedup();
@@ -450,7 +450,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
         );
     }
     let mut right = -10000.;
-    let timed_lyrics: &[_] = if hidden.vocal_cues || hidden.lyrics {
+    let timed_lyrics: &[_] = if aids.hide_vocal_cues || aids.hide_lyrics {
         &[]
     } else {
         &s.lyrics
@@ -555,7 +555,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
                 if k == step { BG } else { WHITE },
             );
         }
-        if hidden.chords {
+        if aids.hide_chords {
             return;
         }
         v.txt(
@@ -568,7 +568,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
         );
         return;
     }
-    if hidden.lyrics {
+    if aids.hide_lyrics {
         return;
     }
     let (idx, show_line) = lyric_display(&s.lyrics, t);
@@ -601,7 +601,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             640.,
             615.,
             mid,
-            if !hidden.chords && j + 1 == s.chords.len() {
+            if !aids.hide_chords && j + 1 == s.chords.len() {
                 "Let it ring"
             } else if label.contains("Verse") || label.contains("Refrain") {
                 "Instrumental"

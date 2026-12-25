@@ -380,21 +380,21 @@ impl App {
                 icon: Some(Icon::Eye),
                 ..Default::default()
             }
-            .toggled(self.visual_metronome || self.hidden != view::HiddenAids::default())
+            .toggled(self.aids != view::PracticeAids::default())
             .show(ui)
             .on_hover_text("Practice aids (F3)");
             menu(&aids, true, AIDS_MENU, RectAlign::BOTTOM_END, 280., |ui| {
                 ui.label(RichText::new("Practice aids").size(16.).color(WHITE));
                 ui.checkbox(
-                    &mut self.hidden.vocal_cues,
+                    &mut self.aids.hide_vocal_cues,
                     "Hide vocal melody and timed lyrics",
                 );
-                ui.checkbox(&mut self.hidden.lyrics, "Hide all lyrics");
+                ui.checkbox(&mut self.aids.hide_lyrics, "Hide all lyrics");
                 ui.separator();
-                ui.checkbox(&mut self.hidden.next_chord, "Hide next chord");
-                ui.checkbox(&mut self.hidden.chords, "Hide all chords");
+                ui.checkbox(&mut self.aids.hide_next_chord, "Hide next chord");
+                ui.checkbox(&mut self.aids.hide_chords, "Hide all chords");
                 ui.separator();
-                ui.checkbox(&mut self.visual_metronome, "Visual metronome")
+                ui.checkbox(&mut self.aids.visual_metronome, "Visual metronome")
                     .on_hover_text("Show the beat without changing the audio (B)");
             });
             self.more_tools(ui);

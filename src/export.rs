@@ -22,6 +22,7 @@ use std::{
 const WIDTH: u32 = 1280;
 const FPS: u32 = 30;
 
+const AIDS_ENV: &str = "SONGPRACTICE_EXPORT_AIDS";
 const CAPO_ENV: &str = "SONGPRACTICE_EXPORT_CAPO";
 const PROGRESS_ENV: &str = "SONGPRACTICE_EXPORT_PROGRESS";
 
@@ -32,12 +33,18 @@ pub struct Job {
 }
 
 impl Job {
-    pub fn start(chart: &Path, output: PathBuf, capo: usize) -> Result<Self> {
+    pub fn start(
+        chart: &Path,
+        output: PathBuf,
+        capo: usize,
+        aids: view::PracticeAids,
+    ) -> Result<Self> {
         let mut child = Command::new(std::env::current_exe()?)
             .arg("--export")
             .arg(chart)
             .arg(&output)
             .env(PROGRESS_ENV, "1")
+            .env(AIDS_ENV, serde_json::to_string(&aids)?)
             .env(CAPO_ENV, capo.to_string())
             .stdout(Stdio::piped())
             .spawn()?;
@@ -110,6 +117,11 @@ impl Drop for Temp {
 
 pub fn render(song: Arc<Song>, dest: &Path, limit: Option<f64>, preview: bool) -> Result<()> {
     ensure!(!dest.exists(), "File already exists: {}", dest.display());
+    let aids = std::env::var(AIDS_ENV)
+        .ok()
+        .map(|json| serde_json::from_str(&json))
+        .transpose()?
+        .unwrap_or_default();
     let capo = std::env::var(CAPO_ENV)
         .ok()
         .and_then(|s| s.parse().ok())
@@ -248,8 +260,7 @@ pub fn render(song: Arc<Song>, dest: &Path, limit: Option<f64>, preview: bool) -
                             view::Display {
                                 guitar: &guitar,
                                 motion: view::CountInMotion::Scrolling,
-                                hidden: view::HiddenAids::default(),
-                                visual_metronome: false,
+                                aids,
                             },
                         )
                     }

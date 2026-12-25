@@ -108,8 +108,7 @@ struct App {
     clock: Clock,
     playing: bool,
     mix: Mixer,
-    hidden: view::HiddenAids,
-    visual_metronome: bool,
+    aids: view::PracticeAids,
     // Shift+Space can start a count-in while the count-in setting is off.
     extra_count: bool,
     speed: u32,
@@ -195,8 +194,7 @@ impl App {
             clock: Clock::default(),
             playing: false,
             mix: Mixer::default(),
-            hidden: view::HiddenAids::default(),
-            visual_metronome: false,
+            aids: view::PracticeAids::default(),
             extra_count: false,
             speed: 100,
             zoom: 1.,
@@ -307,6 +305,7 @@ impl App {
             &song.path,
             output,
             self.guitars[self.index].capo,
+            self.aids,
         )?);
         self.message.clear();
         Ok(())
@@ -364,7 +363,7 @@ impl App {
             self.mix.melody.enabled = !self.mix.melody.enabled;
         }
         if key(Key::B) {
-            self.visual_metronome = !self.visual_metronome;
+            self.aids.visual_metronome = !self.aids.visual_metronome;
         }
         if key(Key::M) {
             self.mix.metronome.enabled = !self.mix.metronome.enabled;
@@ -483,8 +482,7 @@ impl App {
                     view::Display {
                         guitar: &self.guitars[self.index],
                         motion: view::CountInMotion::Stationary,
-                        hidden: self.hidden,
-                        visual_metronome: self.visual_metronome,
+                        aids: self.aids,
                     },
                 );
                 // Finish the old song's entire frame before switching the transport and view together.
@@ -795,12 +793,12 @@ mod tests {
     fn visual_metronome_is_opt_in_and_independent_of_sound() {
         let mut screen = Screen::new(vec2(960., 680.));
         let mix = screen.app.mix;
-        assert!(!screen.app.visual_metronome);
+        assert!(!screen.app.aids.visual_metronome);
         screen.key(Key::B);
-        assert!(screen.app.visual_metronome);
+        assert!(screen.app.aids.visual_metronome);
         screen.key(Key::F3);
         screen.click_label("Visual metronome");
-        assert!(!screen.app.visual_metronome);
+        assert!(!screen.app.aids.visual_metronome);
         assert!(screen.app.mix == mix && !screen.app.playing);
     }
 

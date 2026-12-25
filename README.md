@@ -8,7 +8,9 @@ Install FFmpeg and run `cargo run` from the repository root.
 
 The player loads `songs/` if it contains a JSON chart and falls back to `sample_songs/` otherwise. To choose another directory, run `cargo run -- --library <directory>`.
 
-Use **More → Capo** to change guitar shapes without changing the audio. The app remembers the fret per song until you quit. **Reset capo** restores the chart setting. Video exports use the selected fret.
+Use **More → Capo** to change guitar shapes without changing the audio. The app remembers the fret per song until you quit. **Reset capo** restores the chart setting.
+
+**More → Export MP4** uses the capo and **Practice aids** settings in effect when you start the export.
 
 ## Adding songs
 
