@@ -249,6 +249,7 @@ pub fn render(song: Arc<Song>, dest: &Path, limit: Option<f64>, preview: bool) -
                                 guitar: &guitar,
                                 motion: view::CountInMotion::Scrolling,
                                 hidden: view::HiddenAids::default(),
+                                visual_metronome: false,
                             },
                         )
                     }

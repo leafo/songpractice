@@ -109,6 +109,7 @@ struct App {
     playing: bool,
     mix: Mixer,
     hidden: view::HiddenAids,
+    visual_metronome: bool,
     // Shift+Space can start a count-in while the count-in setting is off.
     extra_count: bool,
     speed: u32,
@@ -195,6 +196,7 @@ impl App {
             playing: false,
             mix: Mixer::default(),
             hidden: view::HiddenAids::default(),
+            visual_metronome: false,
             extra_count: false,
             speed: 100,
             zoom: 1.,
@@ -361,6 +363,9 @@ impl App {
         if key(Key::V) {
             self.mix.melody.enabled = !self.mix.melody.enabled;
         }
+        if key(Key::B) {
+            self.visual_metronome = !self.visual_metronome;
+        }
         if key(Key::M) {
             self.mix.metronome.enabled = !self.mix.metronome.enabled;
         }
@@ -479,6 +484,7 @@ impl App {
                         guitar: &self.guitars[self.index],
                         motion: view::CountInMotion::Stationary,
                         hidden: self.hidden,
+                        visual_metronome: self.visual_metronome,
                     },
                 );
                 // Finish the old song's entire frame before switching the transport and view together.
@@ -783,6 +789,19 @@ mod tests {
         screen.app.play(true);
         assert!(screen.find("Start on F").is_some());
         assert_eq!(screen.app.songs[0].key, "G");
+    }
+
+    #[test]
+    fn visual_metronome_is_opt_in_and_independent_of_sound() {
+        let mut screen = Screen::new(vec2(960., 680.));
+        let mix = screen.app.mix;
+        assert!(!screen.app.visual_metronome);
+        screen.key(Key::B);
+        assert!(screen.app.visual_metronome);
+        screen.key(Key::F3);
+        screen.click_label("Visual metronome");
+        assert!(!screen.app.visual_metronome);
+        assert!(screen.app.mix == mix && !screen.app.playing);
     }
 
     #[test]

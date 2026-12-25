@@ -35,7 +35,8 @@ SDL_AUDIODRIVER=dummy cargo test -- --include-ignored
 | Ctrl+Space | Play from the start of the active loop |
 | C | Toggle chords-only accompaniment |
 | V | Toggle the vocal melody guide |
-| M | Toggle the metronome |
+| M | Toggle the audible metronome |
+| B | Toggle the visual metronome |
 | F | Toggle fullscreen |
 | F1 | Toggle the help screen |
 | F2 | Toggle the mixer |

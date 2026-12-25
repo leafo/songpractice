@@ -166,6 +166,49 @@ pub fn count_beat(s: &Song, clock: Clock) -> f64 {
     (1. - (clock.remaining + s.lead(clock.t)) / s.count(clock.t)) * s.beats_per_bar as f64
 }
 
+// The fractional beat comes from the same clock as the audio and timeline.
+// Don't extrapolate extra clicks into the lead-in or the recording's tail.
+fn beat_phase(s: &Song, clock: Clock) -> Option<(usize, f32)> {
+    let beat = if clock.remaining > 0. {
+        count_beat(s, clock)
+    } else {
+        s.beat(clock.t)
+    };
+    if clock.done || beat < 0. || (clock.remaining <= 0. && beat >= s.grid.len() as f64) {
+        return None;
+    }
+    Some((beat as usize % s.beats_per_bar, beat.fract() as f32))
+}
+
+fn draw_metronome(v: &Canvas, s: &Song, phase: Option<(usize, f32)>) {
+    let beats = s.beats_per_bar;
+    let grouped = s.beat_unit == 8 && beats.is_multiple_of(3);
+    let group = if grouped { 3 } else { beats };
+    let gap = 5.;
+    let extra = 9.;
+    let width =
+        (350. - gap * (beats - 1) as f32 - extra * ((beats - 1) / group) as f32) / beats as f32;
+    let left = |i: usize| 890. + i as f32 * (width + gap) + (i / group) as f32 * extra;
+    for i in 0..beats {
+        let (fill, ink) = match phase {
+            Some((active, fraction)) if active == i => {
+                let accent = if i == 0 { GOLD } else { MINT };
+                (accent.lerp_to_gamma(GRID, 0.35 * fraction), BG)
+            }
+            _ => (GRID, GREY),
+        };
+        v.fill(v.rect(left(i), 108., width, 30.), 5., fill);
+        v.txt(
+            left(i) + width / 2.,
+            123.,
+            Align2::CENTER_CENTER,
+            &(i + 1).to_string(),
+            17.,
+            ink,
+        );
+    }
+}
+
 pub enum CountInMotion {
     Stationary,
     Scrolling,
@@ -192,6 +235,7 @@ pub struct Display<'a> {
     pub guitar: &'a crate::guitar::Guitar,
     pub motion: CountInMotion,
     pub hidden: HiddenAids,
+    pub visual_metronome: bool,
 }
 
 pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Display<'_>) {
@@ -199,6 +243,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
         guitar,
         motion,
         hidden,
+        visual_metronome,
     } = display;
     let (x, y) = (r.width() / 1280., r.height() / 720.);
     let cv = Canvas {
@@ -262,10 +307,18 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             v.line((426., 25.), (426., 137.), 2., GRID);
         }
     }
-    v.txt(890., 43., left, &s.title, 29., WHITE);
+    let compact = visual_metronome && guitar.capo != 0;
     v.txt(
         890.,
-        89.,
+        if compact { 23. } else { 43. },
+        left,
+        &s.title,
+        29.,
+        WHITE,
+    );
+    v.txt(
+        890.,
+        if compact { 57. } else { 89. },
         left,
         &s.sections[s.section(t)].1.to_uppercase(),
         18.,
@@ -273,7 +326,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
     );
     v.txt(
         1240.,
-        89.,
+        if compact { 57. } else { 89. },
         Align2::RIGHT_CENTER,
         &format!(
             "{} major    /    {}/{}",
@@ -285,20 +338,25 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
     if guitar.capo != 0 {
         v.txt(
             890.,
-            119.,
+            if compact { 85. } else { 119. },
             left,
             &format!("Capo {} · {} shapes", guitar.capo, guitar.key),
             17.,
             MINT,
         );
     }
-    let progress_y = if guitar.capo == 0 { 120. } else { 141. };
-    v.fill(v.rect(890., progress_y, 350., 5.), 2., GRID);
-    v.fill(
-        v.rect(890., progress_y, 350. * (t / s.duration) as f32, 5.),
-        2.,
-        MINT,
-    );
+    let phase = visual_metronome.then(|| beat_phase(s, clock)).flatten();
+    if visual_metronome {
+        draw_metronome(v, s, phase);
+    } else {
+        let progress_y = if guitar.capo == 0 { 120. } else { 141. };
+        v.fill(v.rect(890., progress_y, 350., 5.), 2., GRID);
+        v.fill(
+            v.rect(890., progress_y, 350. * (t / s.duration) as f32, 5.),
+            2.,
+            MINT,
+        );
+    }
     v.fill(v.rect(0., 158., 1280., 397.), 0., PANEL);
     let notes: &[_] = if hidden.vocal_cues { &[] } else { &s.notes };
     let mut pitches: Vec<_> = notes.iter().map(|n| n.2).collect();
@@ -438,11 +496,31 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             GREY,
         )
     }
-    v.line((HEAD, 158.), (HEAD, 495.), 3., GOLD);
+    // Fade over the first third of the beat, keeping the cue clear of the lyrics.
+    let pulse = phase.map_or(0., |(i, fraction)| {
+        let strength = if i == 0 { 1. } else { 0.7 };
+        strength * (1. - 3. * fraction).max(0.)
+    });
+    let head_color = GOLD.lerp_to_gamma(WHITE, pulse);
+    if pulse > 0. {
+        for (width, opacity) in [(32., 0.12), (16., 0.24)] {
+            v.fill(
+                v.rect(HEAD - width / 2., 158., width, 337.),
+                0.,
+                GOLD.gamma_multiply(opacity * pulse),
+            );
+        }
+    }
+    v.line((HEAD, 158.), (HEAD, 495.), 3. + 4. * pulse, head_color);
+    let half_width = 11. + 7. * pulse;
     for (h, dy) in [(157., 14.), (560., -12.)] {
         v.p.add(Shape::convex_polygon(
-            vec![v.pt(HEAD - 11., h), v.pt(HEAD + 11., h), v.pt(HEAD, h + dy)],
-            GOLD,
+            vec![
+                v.pt(HEAD - half_width, h),
+                v.pt(HEAD + half_width, h),
+                v.pt(HEAD, h + dy),
+            ],
+            head_color,
             Stroke::NONE,
         ));
     }
@@ -542,6 +620,37 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visual_metronome_tracks_count_in_and_chart_beats() {
+        let mut song = Song::load("sample_songs/old-dan-tucker.json".as_ref()).unwrap();
+        song.grid = vec![0.25, 0.75, 1.25, 1.75, 2.25, 2.75, 3.25, 3.75];
+        let phase = |s: &Song, t, remaining| {
+            beat_phase(
+                s,
+                Clock {
+                    t,
+                    remaining,
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(phase(&song, 0., 2.), None);
+        assert_eq!(phase(&song, 0., 1.75), Some((0, 0.)));
+        assert_eq!(phase(&song, 0., 0.25), Some((3, 0.)));
+        assert_eq!(phase(&song, 0., 0.), None);
+        assert_eq!(phase(&song, 0.25, 0.), Some((0, 0.)));
+        assert_eq!(phase(&song, 2., 0.), Some((3, 0.5)));
+        assert_eq!(phase(&song, 2.25, 0.), Some((0, 0.)));
+        assert_eq!(phase(&song, 4.25, 0.), None);
+
+        song.beats_per_bar = 6;
+        song.beat_unit = 8;
+        song.grid = vec![0., 0.25, 0.5, 0.875, 1.125, 1.375, 1.625, 1.875];
+        assert_eq!(phase(&song, 0.6875, 0.), Some((2, 0.5)));
+        assert_eq!(phase(&song, 1.375, 0.), Some((5, 0.)));
+        assert_eq!(phase(&song, 1.625, 0.), Some((0, 0.)));
+    }
 
     #[test]
     fn count_in_holds_the_selected_position_only_in_the_player() {

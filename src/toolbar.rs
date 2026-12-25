@@ -18,7 +18,7 @@ const SECTION_NOW: Color32 = Color32::from_rgb(59, 83, 108);
 const HEIGHT: f32 = 40.;
 const GAP: f32 = 8.;
 const SPEEDS: [u32; 10] = [40, 50, 60, 70, 75, 80, 90, 100, 110, 125];
-const SHORTCUTS: [(&str, &str); 15] = [
+const SHORTCUTS: [(&str, &str); 16] = [
     ("Space", "Play or pause"),
     ("Shift + Space", "Play, count-in reversed"),
     ("Ctrl + Space", "Play from the loop start"),
@@ -28,6 +28,7 @@ const SHORTCUTS: [(&str, &str); 15] = [
     ("↑  /  ↓", "Faster or slower by 5%"),
     ("L", "Loop on or off"),
     ("M", "Metronome"),
+    ("B", "Visual metronome"),
     ("C", "Chords only"),
     ("V", "Vocal melody"),
     ("F2", "Sound menu"),
@@ -379,7 +380,7 @@ impl App {
                 icon: Some(Icon::Eye),
                 ..Default::default()
             }
-            .toggled(self.hidden != view::HiddenAids::default())
+            .toggled(self.visual_metronome || self.hidden != view::HiddenAids::default())
             .show(ui)
             .on_hover_text("Practice aids (F3)");
             menu(&aids, true, AIDS_MENU, RectAlign::BOTTOM_END, 280., |ui| {
@@ -392,6 +393,9 @@ impl App {
                 ui.separator();
                 ui.checkbox(&mut self.hidden.next_chord, "Hide next chord");
                 ui.checkbox(&mut self.hidden.chords, "Hide all chords");
+                ui.separator();
+                ui.checkbox(&mut self.visual_metronome, "Visual metronome")
+                    .on_hover_text("Show the beat without changing the audio (B)");
             });
             self.more_tools(ui);
         });
