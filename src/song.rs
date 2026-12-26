@@ -9,6 +9,33 @@ use std::{
 pub struct Line {
     pub words: Vec<String>,
     pub times: Vec<f64>,
+    #[serde(skip)]
+    pub lane: usize,
+}
+
+impl Line {
+    pub fn end(&self) -> f64 {
+        *self.times.last().unwrap()
+    }
+}
+
+fn assign_lyric_lanes(lines: &mut [Line]) -> Result<()> {
+    let mut ends = [0.; 2];
+    let mut previous_start = 0.;
+    for line in lines {
+        let start = line.times[0];
+        ensure!(
+            start >= previous_start,
+            "Sort lyric lines by start time at {start}s"
+        );
+        previous_start = start;
+        let Some(lane) = ends.iter().position(|&end| end <= start) else {
+            anyhow::bail!("More than two simultaneous lyric lines at {start}s");
+        };
+        line.lane = lane;
+        ends[lane] = line.end();
+    }
+    Ok(())
 }
 fn quarter_note() -> u8 {
     4
@@ -114,12 +141,7 @@ impl Song {
                 l.words
             )
         }
-        ensure!(
-            s.lyrics
-                .windows(2)
-                .all(|p| p[0].times.last().unwrap() <= &p[1].times[0]),
-            "Overlapping or out-of-order lyric lines"
-        );
+        assign_lyric_lanes(&mut s.lyrics)?;
         ensure!(
             s.notes.windows(2).all(|p| p[0].0 <= p[1].0),
             "Sort notes by start time"
@@ -216,6 +238,31 @@ mod tests {
         assert_eq!(song.count(0.), 1.5);
         assert_eq!(song.bar(1), song.time(6.));
         check_grid(&song);
+    }
+
+    #[test]
+    fn lyric_lanes_reuse_released_rows_and_reject_three_voices() {
+        let mut lines = Song::load(Path::new("sample_songs/old-dan-tucker.json"))
+            .unwrap()
+            .lyrics;
+        lines.truncate(4);
+        for (line, times) in lines
+            .iter_mut()
+            .zip([[1., 5.], [1., 3.], [3., 6.], [5., 7.]])
+        {
+            line.words.truncate(1);
+            line.times = times.to_vec();
+        }
+        assign_lyric_lanes(&mut lines).unwrap();
+        assert_eq!(
+            lines.iter().map(|l| l.lane).collect::<Vec<_>>(),
+            [0, 1, 1, 0]
+        );
+        lines[2].times[0] = 2.9;
+        assert!(assign_lyric_lanes(&mut lines).is_err());
+        lines[2].times[0] = 3.;
+        lines.swap(2, 3);
+        assert!(assign_lyric_lanes(&mut lines).is_err());
     }
 
     #[test]

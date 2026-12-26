@@ -169,17 +169,51 @@ pub fn drag_time(s: &Song, start: f64, dx_fraction: f32, zoom: f32) -> f64 {
         .clamp(0., s.duration)
 }
 
-// A line already visible in the preview should move up without disappearing.
-fn preview_next(current: &Line, next: &Line) -> bool {
-    next.times[0] - current.times.last().unwrap() < 8.0
+struct LyricDisplay<'a> {
+    primary: Option<&'a Line>,
+    secondary: Option<&'a Line>,
+    preview: Option<&'a Line>,
+    promotion: f32,
 }
 
-fn lyric_display(lines: &[Line], t: f64) -> (usize, bool) {
-    let idx = lines.partition_point(|line| *line.times.last().unwrap() <= t);
-    let show = lines.get(idx).is_some_and(|line| {
-        line.times[0] - t < 4.5 || (idx > 0 && preview_next(&lines[idx - 1], line))
-    });
-    (idx, show)
+fn lyric_display(lines: &[Line], t: f64) -> LyricDisplay<'_> {
+    // Releases can be out of order when a short phrase fits inside another.
+    let index = lines
+        .iter()
+        .position(|line| line.end() > t)
+        .unwrap_or(lines.len());
+    let first = lines.get(index);
+    let previous_end = lines[..index]
+        .iter()
+        .map(Line::end)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let Some(line) =
+        first.filter(|line| line.times[0] - t < 4.5 || line.times[0] - previous_end < 8.)
+    else {
+        return LyricDisplay {
+            primary: None,
+            secondary: None,
+            preview: first,
+            promotion: 0.,
+        };
+    };
+    let next = lines[index + 1..]
+        .iter()
+        .find(|n| n.end() > t)
+        .filter(|n| n.times[0] - line.end() < 8.);
+    let secondary = next.filter(|n| n.times[0] <= t);
+    // Derive motion from recording time so seeking and exports match playback.
+    let promotion = if previous_end > line.times[0] && secondary.is_none() {
+        (1. - (t - previous_end) / 0.16).clamp(0., 1.) as f32
+    } else {
+        0.
+    };
+    LyricDisplay {
+        primary: Some(line),
+        secondary,
+        preview: next.filter(|_| secondary.is_none() && promotion == 0.),
+        promotion,
+    }
 }
 
 // Beats into the count-in. Negative while waiting for the first click.
@@ -484,16 +518,25 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             },
         );
     }
-    let mut right = -10000.;
+    let mut right = [-10000.; 2];
     let timed_lyrics: &[_] = if aids.hide_vocal_cues || aids.hide_lyrics {
         &[]
     } else {
         &s.lyrics
     };
+    let two_lanes = timed_lyrics.iter().any(|l| l.lane == 1);
     for line in timed_lyrics {
-        if at(*line.times.last().unwrap()) < -300. || at(line.times[0]) > 1500. {
+        if at(line.end()) < -300. || at(line.times[0]) > 1500. {
             continue;
         }
+        let y = if line.lane == 1 {
+            535.
+        } else if two_lanes {
+            505.
+        } else {
+            523.
+        };
+        let right = &mut right[line.lane];
         for (w, pair) in line.words.iter().zip(line.times.windows(2)) {
             let (a, z) = (pair[0], pair[1]);
             let gal = v.p.layout_no_wrap(
@@ -506,9 +549,9 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
                 },
             );
             let w = gal.size().x / x;
-            let l = ((at(a) + at(z)) * 0.5 - w / 2.).max(right + 6.);
-            v.p.galley(v.pt(l, 523.) - vec2(0., gal.size().y / 2.), gal, WHITE);
-            right = l + w;
+            let l = ((at(a) + at(z)) * 0.5 - w / 2.).max(*right + 6.);
+            v.p.galley(v.pt(l, y) - vec2(0., gal.size().y / 2.), gal, WHITE);
+            *right = l + w;
         }
     }
     v.fill(
@@ -614,13 +657,12 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
     if aids.hide_lyrics {
         return;
     }
-    let (idx, show_line) = lyric_display(&s.lyrics, t);
-    if show_line {
-        let l = &s.lyrics[idx];
+    let display = lyric_display(&s.lyrics, t);
+    let draw_line = |l: &Line, y: f32, size: f32, upcoming: Color32| {
         let mut job = egui::text::LayoutJob::default();
         for (i, w) in l.words.iter().enumerate() {
             let col = if t < l.times[i] {
-                WHITE
+                upcoming
             } else if t < l.times[i + 1] {
                 GOLD
             } else {
@@ -629,13 +671,24 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             job.append(
                 w,
                 if i == 0 { 0. } else { 12. * v.k },
-                TextFormat::simple(FontId::proportional(48. * v.k), col),
+                TextFormat::simple(FontId::proportional(size * v.k), col),
             );
         }
         let g = v.p.layout_job(job);
-        v.p.galley(v.pt(640., 617.) - g.size() * 0.5, g, WHITE);
-        if let Some(next) = s.lyrics.get(idx + 1).filter(|n| preview_next(l, n)) {
-            v.txt(640., 682., mid, &next.words.join(" "), 25., GREY)
+        v.p.galley(v.pt(640., y) - g.size() * 0.5, g, WHITE);
+    };
+    if let Some(line) = display.primary {
+        let k = display.promotion;
+        draw_line(line, 617. + 59. * k, 48. - 6. * k, WHITE);
+        if let Some(second) = display.secondary {
+            draw_line(second, 676., 42., WHITE);
+        } else if let Some(next) = display.preview {
+            // Keep the pickup in place when its first word lights up.
+            if next.times[0] < line.end() {
+                draw_line(next, 676., 42., GREY);
+            } else {
+                v.txt(640., 682., mid, &next.words.join(" "), 25., GREY)
+            }
         }
     } else {
         let sec = s.section(t);
@@ -654,7 +707,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             40.,
             MINT,
         );
-        if let Some(next) = s.lyrics.get(idx) {
+        if let Some(next) = display.preview {
             v.txt(640., 676., mid, &next.words.join(" "), 25., GREY)
         }
     }
@@ -724,22 +777,50 @@ mod tests {
                 *time += shift;
             }
         }
-        assert!(preview_next(&lines[0], &lines[1]));
-        assert_eq!(lyric_display(&lines, end - 0.01), (0, true));
+        let before = lyric_display(&lines, end - 0.01);
+        assert!(std::ptr::eq(before.primary.unwrap(), &lines[0]));
+        assert!(std::ptr::eq(before.preview.unwrap(), &lines[1]));
         for t in [end, end + 0.1, end + 5.99, end + 6.] {
-            assert_eq!(lyric_display(&lines, t), (1, true));
+            assert!(std::ptr::eq(
+                lyric_display(&lines, t).primary.unwrap(),
+                &lines[1]
+            ));
         }
     }
 
     #[test]
     fn solo_shows_section_until_vocal_lead_in() {
         let song = Song::load("sample_songs/old-dan-tucker.json".as_ref()).unwrap();
-        let (i, show) = lyric_display(&song.lyrics, 1.);
-        assert!(!show);
-        assert_eq!(lyric_display(&song.lyrics, 3.), (i, true));
-        assert_eq!(
-            lyric_display(&song.lyrics, song.duration),
-            (song.lyrics.len(), false)
-        );
+        let opening = lyric_display(&song.lyrics, 1.);
+        assert!(opening.primary.is_none());
+        assert!(std::ptr::eq(
+            opening.preview.unwrap(),
+            lyric_display(&song.lyrics, 3.).primary.unwrap()
+        ));
+        let end = lyric_display(&song.lyrics, song.duration);
+        assert!(end.primary.is_none() && end.preview.is_none());
+    }
+
+    #[test]
+    fn overlapping_lyrics_skip_finished_lines_and_promote_pickups() {
+        let mut lines = Song::load("sample_songs/old-dan-tucker.json".as_ref())
+            .unwrap()
+            .lyrics;
+        lines.truncate(3);
+        for (line, times) in lines.iter_mut().zip([[1., 5.], [2., 3.], [4., 6.]]) {
+            line.words.truncate(1);
+            line.times = times.to_vec();
+        }
+        let at = |t| lyric_display(&lines, t);
+        assert_eq!(at(2.).secondary.unwrap().end(), 3.);
+        assert!(at(2.).preview.is_none());
+        assert_eq!(at(3.).primary.unwrap().end(), 5.);
+        assert_eq!(at(3.).promotion, 0.);
+        assert_eq!(at(3.).preview.unwrap().end(), 6.);
+        assert_eq!(at(4.).secondary.unwrap().end(), 6.);
+        assert_eq!(at(5.).primary.unwrap().end(), 6.);
+        assert_eq!(at(5.).promotion, 1.);
+        assert_eq!(at(5.2).promotion, 0.);
+        assert!(at(6.).primary.is_none());
     }
 }
