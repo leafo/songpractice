@@ -68,6 +68,27 @@ impl Canvas {
         self.p
             .text(self.pt(x, y), a, t, FontId::proportional(size * self.k), c);
     }
+    fn loop_boundary(&self, x: f32, chord: Option<&str>) {
+        self.fill(
+            self.rect(x, 158., 1280. - x, 397.),
+            0.,
+            Color32::from_black_alpha(118),
+        );
+        for y in (158..494).step_by(16).chain([546]) {
+            self.line((x, y as f32), (x, y as f32 + 9.), 2.5, GOLD);
+        }
+        // Keep the return cue below timed words, clear of pickups across the bar.
+        let tip = (x + 10., 575.);
+        self.line((x + 31., 562.), (x + 31., 575.), 3., GOLD);
+        self.line((x + 31., 575.), tip, 3., GOLD);
+        for y in [568., 582.] {
+            self.line(tip, (x + 17., y), 3., GOLD);
+        }
+        if let Some(name) = chord {
+            self.txt(x + 41., 572., Align2::LEFT_CENTER, name, 24., GOLD);
+        }
+    }
+
     fn diagram(&self, x: f32, shape: &str, col: Color32) {
         let frets = shape.as_bytes();
         let base = if !frets.contains(&b'0')
@@ -235,6 +256,7 @@ pub struct PracticeAids {
 pub struct Display<'a> {
     pub guitar: &'a crate::guitar::Guitar,
     pub motion: CountInMotion,
+    pub repeat: Option<(f64, f64)>,
     pub aids: PracticeAids,
 }
 
@@ -242,6 +264,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
     let Display {
         guitar,
         motion,
+        repeat,
         aids,
     } = display;
     let visual_metronome = aids.visual_metronome;
@@ -262,11 +285,16 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
     let px = BEAT_WIDTH * zoom;
     let pos = |k: f64| HEAD + (k - q) as f32 * px;
     let at = |a: f64| pos(s.beat(a));
-    let b = s.beat(t).floor().max(0.) as usize;
-    let j = s
-        .chords
-        .partition_point(|&(n, k, _)| (n - 1) * s.beats_per_bar + k - 1 <= b)
-        - 1;
+    let chord_at = |time| {
+        let beat = s.beat(time).max(0.);
+        s.chords
+            .partition_point(|&(bar, k, _)| ((bar - 1) * s.beats_per_bar + k - 1) as f64 <= beat)
+            - 1
+    };
+    let j = chord_at(t);
+    let boundary = repeat.map(|(start, end)| (chord_at(start), end));
+    let return_next =
+        boundary.filter(|&(_, end)| j + 1 == s.chords.len() || s.chord(j + 1) >= s.beat(end));
     // Filter the header and timeline together so the grid cannot give away a chord.
     let chords: &[_] = if aids.hide_chords {
         &[]
@@ -276,11 +304,18 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
         &s.chords[..]
     };
     v.fill(r, 0., BG);
-    for (i, xx, col, label) in [
+    for (slot, (i, xx, col, label)) in [
         (j, 38., MINT, if counting { "GET READY" } else { "PLAY" }),
-        (j + 1, 464., WHITE, "NEXT"),
-    ] {
-        if aids.hide_chords || (i > j && aids.hide_next_chord) {
+        if let Some((index, _)) = return_next {
+            (index, 464., GOLD, "LOOP TO")
+        } else {
+            (j + 1, 464., WHITE, "NEXT")
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if aids.hide_chords || (slot == 1 && aids.hide_next_chord) {
             continue;
         }
         if let Some((_, _, name)) = chords.get(i) {
@@ -496,6 +531,14 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             GREY,
         )
     }
+    if let Some((index, end)) = boundary {
+        let x = at(end);
+        if x < 1280. {
+            let chord = (!aids.hide_chords && !aids.hide_next_chord)
+                .then(|| guitar.chord(&s.chords[index].2).0);
+            v.loop_boundary(x, chord);
+        }
+    }
     // Fade over the first third of the beat, keeping the cue clear of the lyrics.
     let pulse = phase.map_or(0., |(i, fraction)| {
         let strength = if i == 0 { 1. } else { 0.7 };
@@ -601,7 +644,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             640.,
             615.,
             mid,
-            if !aids.hide_chords && j + 1 == s.chords.len() {
+            if repeat.is_none() && !aids.hide_chords && j + 1 == s.chords.len() {
                 "Let it ring"
             } else if label.contains("Verse") || label.contains("Refrain") {
                 "Instrumental"

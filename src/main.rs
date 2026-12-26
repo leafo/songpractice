@@ -483,6 +483,7 @@ impl App {
                     view::Display {
                         guitar: &self.guitars[self.index],
                         motion: view::CountInMotion::Stationary,
+                        repeat: self.playback_loop(self.clock.t),
                         aids: self.aids,
                     },
                 );
@@ -790,6 +791,42 @@ mod tests {
         screen.click_label("75%");
         assert_eq!(screen.app.speed, 75);
         assert!(screen.app.playing);
+    }
+
+    #[test]
+    fn loop_cue_uses_the_held_capo_shape_and_respects_hidden_chords() {
+        let mut screen = Screen::new(vec2(1280., 850.));
+        let song = Song::load("sample_songs/old-dan-tucker.json".as_ref()).unwrap();
+        screen.app = App::new(vec![Arc::new(song)]);
+        screen.app.audio = Audio::disconnected();
+        let s = screen.app.songs[0].clone();
+        screen.app.guitars[0] = guitar::Guitar::new(&s, 2);
+        // Bar 5 holds G from bar 4. Loop before the change to D at bar 8.
+        screen.app.a = 5;
+        screen.app.b = 7;
+        screen.app.repeat = true;
+        screen.app.seek(s.bar(6));
+        let cue = |screen: &mut Screen| {
+            screen
+                .frame(vec![])
+                .into_iter()
+                .any(|(label, rect)| label == "F" && rect.center().y > 650.)
+        };
+        assert!(cue(&mut screen));
+        assert!(screen.find("LOOP TO").is_some());
+        screen.app.aids.hide_next_chord = true;
+        assert!(!cue(&mut screen));
+        assert!(screen.find("LOOP TO").is_none());
+        screen.app.aids.hide_next_chord = false;
+        screen.app.aids.hide_chords = true;
+        assert!(!cue(&mut screen));
+        screen.app.aids.hide_chords = false;
+        screen.app.seek(s.bar(7));
+        assert!(!cue(&mut screen));
+        assert!(screen.find("NEXT").is_some());
+        screen.app.seek(s.bar(6));
+        screen.app.repeat = false;
+        assert!(!cue(&mut screen));
     }
 
     #[test]

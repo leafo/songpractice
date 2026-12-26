@@ -294,6 +294,7 @@ pub fn render(song: Arc<Song>, dest: &Path, limit: Option<f64>, preview: bool) -
                             view::Display {
                                 guitar: &guitar,
                                 motion: view::CountInMotion::Scrolling,
+                                repeat: None,
                                 aids,
                             },
                         )
