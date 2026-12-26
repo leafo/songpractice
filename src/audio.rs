@@ -299,6 +299,10 @@ impl<'a> Backing<'a> {
             self.synth.render_melody(produced, track);
             add_track(out, track, previous.melody, mix.melody);
         }
+        if mix.instrumental > 0. || previous.instrumental > 0. {
+            self.synth.render_instrumental(produced, track);
+            add_track(out, track, previous.instrumental, mix.instrumental);
+        }
         if let Some(len) = loop_frames {
             for (i, pair) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 let gain = (produced + i).min(len - produced - i).min(128) as f32 / 128.;

@@ -41,6 +41,38 @@ fn quarter_note() -> u8 {
     4
 }
 
+pub type TimedNote = (f64, f64, u8);
+
+#[derive(Deserialize)]
+pub struct Instrumental {
+    pub name: String,
+    pub notes: Vec<TimedNote>,
+}
+
+impl Instrumental {
+    pub fn end(&self) -> f64 {
+        self.notes.iter().map(|n| n.1).fold(0., f64::max)
+    }
+
+    pub fn active(&self, t: f64) -> bool {
+        self.notes[0].0 <= t && t < self.end()
+    }
+}
+
+fn validate_notes(notes: &[TimedNote], duration: f64) -> Result<()> {
+    ensure!(
+        notes.windows(2).all(|p| p[0].0 <= p[1].0),
+        "Sort notes by start time"
+    );
+    ensure!(
+        notes
+            .iter()
+            .all(|&(a, z, m)| a >= 0. && a < z && z <= duration && m <= 127),
+        "Invalid note time or pitch"
+    );
+    Ok(())
+}
+
 #[derive(Deserialize)]
 pub struct Song {
     #[serde(skip)]
@@ -61,7 +93,9 @@ pub struct Song {
     pub chords: Vec<(usize, usize, String)>,
     beats: Vec<Vec<f64>>,
     pub lyrics: Vec<Line>,
-    pub notes: Vec<(f64, f64, u8)>,
+    pub notes: Vec<TimedNote>,
+    #[serde(default)]
+    pub instrumentals: Vec<Instrumental>,
     #[serde(skip)]
     pub grid: Vec<f64>,
 }
@@ -142,17 +176,18 @@ impl Song {
             )
         }
         assign_lyric_lanes(&mut s.lyrics)?;
-        ensure!(
-            s.notes.windows(2).all(|p| p[0].0 <= p[1].0),
-            "Sort notes by start time"
-        );
-        ensure!(
-            s.notes
-                .iter()
-                .all(|&(a, z, m)| a >= 0. && a < z && z <= s.duration && m <= 127),
-            "Invalid event times"
-        );
+        validate_notes(&s.notes, s.duration)?;
+        for part in &s.instrumentals {
+            ensure!(
+                !part.name.trim().is_empty() && !part.notes.is_empty(),
+                "Instrumental requires a name and notes"
+            );
+            validate_notes(&part.notes, s.duration)?;
+        }
         Ok(s)
+    }
+    pub fn instrumental_notes(&self) -> impl Iterator<Item = &TimedNote> {
+        self.instrumentals.iter().flat_map(|part| &part.notes)
     }
     pub fn time(&self, beat: f64) -> f64 {
         let i = (beat.floor() as usize).min(self.grid.len() - 2);
@@ -263,6 +298,21 @@ mod tests {
         lines[2].times[0] = 3.;
         lines.swap(2, 3);
         assert!(assign_lyric_lanes(&mut lines).is_err());
+    }
+
+    #[test]
+    fn instrumental_spans_rests_and_checks_note_bounds() {
+        let part = Instrumental {
+            name: "Lead".into(),
+            notes: vec![(1., 1.5, 60), (2., 3., 62)],
+        };
+        assert!(!part.active(0.99));
+        assert!(part.active(1.) && part.active(1.75));
+        assert!(!part.active(3.));
+        assert!(validate_notes(&part.notes, 3.).is_ok());
+        assert!(validate_notes(&part.notes, 2.99).is_err());
+        assert!(validate_notes(&[(0., 1., 128)], 3.).is_err());
+        assert!(validate_notes(&[(1., 2., 60), (0., 1., 60)], 3.).is_err());
     }
 
     #[test]

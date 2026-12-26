@@ -28,6 +28,7 @@ struct Note {
 
 pub struct Synth {
     melody: Vec<Note>,
+    instrumental: Vec<Note>,
     chords: Vec<Chord>,
     end: usize,
 }
@@ -56,28 +57,34 @@ impl Synth {
                 notes: frequencies(&song.shapes[name]),
             });
         }
-        let melody = song
-            .notes
-            .iter()
-            .filter(|&&(on, off, _)| on < end && off > start)
-            .map(|&(on, off, midi)| Note {
+        let timed_note = |&(on, off, midi): &crate::song::TimedNote| {
+            (on < end && off > start).then(|| Note {
                 start: frame(on),
                 end: frame(off.min(end)),
                 hz: frequency(midi),
             })
-            .collect();
+        };
         Self {
-            melody,
+            melody: song.notes.iter().filter_map(timed_note).collect(),
+            instrumental: song.instrumental_notes().filter_map(timed_note).collect(),
             chords,
             end: frame(end),
         }
     }
 
     pub fn render_melody(&self, offset: usize, out: &mut [f32]) {
+        Self::render_notes(&self.melody, offset, out);
+    }
+
+    pub fn render_instrumental(&self, offset: usize, out: &mut [f32]) {
+        Self::render_notes(&self.instrumental, offset, out);
+    }
+
+    fn render_notes(notes: &[Note], offset: usize, out: &mut [f32]) {
         out.fill(0.);
         let frames = out.as_chunks_mut::<2>().0;
         let limit = offset + frames.len();
-        for note in &self.melody {
+        for note in notes {
             let from = note.start.max(offset);
             let to = note.end.min(limit);
             if from >= to {
@@ -143,6 +150,23 @@ mod tests {
         for (hz, expected) in notes.iter().zip([110., 164.81, 220., 277.18, 329.63]) {
             assert!((hz - expected).abs() < 0.01);
         }
+    }
+
+    #[test]
+    fn instrumental_guide_seeks_independently_of_the_vocal_track() {
+        let mut song = Song::load("sample_songs/old-dan-tucker.json".as_ref()).unwrap();
+        song.notes.clear();
+        song.instrumentals.push(crate::song::Instrumental {
+            name: "Lead".into(),
+            notes: vec![(0.1, 0.5, 69)],
+        });
+        let synth = Synth::new(&song, 0.25, 0.75, RATE as f64);
+        let mut out = vec![0.; RATE];
+        synth.render_instrumental(0, &mut out);
+        assert!(out[..out.len() / 2].iter().any(|&x| x != 0.));
+        assert!(out[out.len() / 2..].iter().all(|&x| x == 0.));
+        synth.render_melody(0, &mut out);
+        assert!(out.iter().all(|&x| x == 0.));
     }
 
     #[test]

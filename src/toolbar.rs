@@ -452,7 +452,7 @@ impl App {
                 SOUND_MENU,
                 RectAlign::BOTTOM_END,
                 360.,
-                |ui| self.mix.show(ui),
+                |ui| self.mix.show(ui, !s.instrumentals.is_empty()),
             );
             let aids = Tool {
                 name: "Practice aids",

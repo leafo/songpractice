@@ -26,7 +26,8 @@ Use the [v1 format](#song-format-v1). Keep one bar or event per line.
 - Include all repeats and instrumental sections. Enter a held chord once. For drum-only passages, use `N.C.` with the shape `xxxxxx` to silence the chord guide.
 - Group lyrics into short phrases. Time each word and the final release of each line. Check every word against each performed repeat. If a pickup starts before the previous phrase ends, keep the full release of the earlier phrase. Check both highlights during the overlap and just after the release.
 - Trace the lead vocal in MIDI pitches. Check octaves against the voice, especially with doubled vocals or prominent guitar. Time notes independently of words because consonants can precede the sung pitch.
-- For instrumental tracks, leave `lyrics` and `notes` empty.
+- Put playable instrumental leads in `instrumentals`. Give each passage a short name and trace its main notes in concert pitch. Include repeats, check the octave and distinguish new attacks from echoes. Keep the vocal track independent where the parts overlap. For a purely instrumental recording, leave `lyrics` and `notes` empty.
+- Check the note labels against the recording. In the mixer, enable Instrumental and mute the recording to audition the part alone.
 
 ## 4. Verify the chart
 
@@ -78,5 +79,6 @@ Times are seconds from the start of the recording, including leading silence and
 | shapes | Chord symbol to six characters, low E through high E. Use x for muted, 0 for open, 1–9 for frets. |
 | lyrics | Each line has a words array and a times array with one start per word plus the final release time. Times within a line strictly increase. Sort lines by start time, with at most two active at once. A line ends at its release timestamp, so another line can start there and reuse the same row. |
 | notes | Triples of note start, release and MIDI pitch. Middle C is 60. Multiple notes can belong to a word. |
+| instrumentals | Optional array of passages. Each has a nonempty `name` and a nonempty `notes` array of the same triples, sorted by start time. The name stays visible from the first attack through the last release, including rests. |
 
 Use `--capo 2` when preparing a draft for fret 2. Keep the key, chord symbols, shapes and melody in concert pitch. For example, an A chord with capo 2 displays a G shape. Include the original A fingering for the synth. You can also supply a G fingering in `shapes` to override the built-in diagram. Check unusual chords and slash bass notes at the intended fret. If no suitable diagram fits, the player shows just the transposed symbol.

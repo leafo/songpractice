@@ -71,6 +71,7 @@ pub struct Mixer {
     pub recording: Channel,
     pub chords: Channel,
     pub melody: Channel,
+    pub instrumental: Channel,
     pub metronome: Channel,
     pub count: Channel,
     master: Channel,
@@ -91,6 +92,7 @@ impl Default for Mixer {
             recording: on,
             chords: off,
             melody: off,
+            instrumental: off,
             metronome: off,
             count: on,
             master: on,
@@ -104,6 +106,8 @@ pub struct Levels {
     pub recording: f32,
     pub chords: f32,
     pub melody: f32,
+    #[serde(default)]
+    pub instrumental: f32,
     pub metronome: f32,
     pub count: f32,
 }
@@ -122,6 +126,7 @@ impl Mixer {
             recording: master * self.recording.gain(),
             chords: master * self.chords.gain(),
             melody: master * self.melody.gain(),
+            instrumental: master * self.instrumental.gain(),
             metronome: master * self.metronome.gain(),
             count: master * self.count.gain(),
         }
@@ -146,6 +151,9 @@ impl Mixer {
     }
 
     pub fn source_name(&self) -> &'static str {
+        if self.instrumental.enabled {
+            return "Custom mix";
+        }
         SOURCES
             .iter()
             .find(|(_, on)| *on == self.sources())
@@ -163,13 +171,14 @@ impl Mixer {
             self.chords.enabled = chords;
         }
         self.melody.enabled = melody;
+        self.instrumental.enabled = false;
     }
 
-    pub fn show(&mut self, ui: &mut Ui) {
+    pub fn show(&mut self, ui: &mut Ui, has_instrumentals: bool) {
         ui.spacing_mut().item_spacing.y = 4.;
         Grid::new("sources").spacing([6., 6.]).show(ui, |ui| {
             for (i, (name, on)) in SOURCES.into_iter().enumerate() {
-                let (fill, ink) = if on == self.sources() {
+                let (fill, ink) = if !self.instrumental.enabled && on == self.sources() {
                     (Color32::from_rgb(32, 83, 81), MINT)
                 } else {
                     (GRID, WHITE)
@@ -187,6 +196,9 @@ impl Mixer {
         self.recording.row(ui, "Recording");
         self.chords.row(ui, "Synth chords");
         self.melody.row(ui, "Vocal melody");
+        if has_instrumentals || self.instrumental.enabled {
+            self.instrumental.row(ui, "Instrumental");
+        }
         ui.separator();
         self.metronome.row(ui, "Metronome");
         self.count.row(ui, "Count-in");
@@ -212,6 +224,8 @@ mod tests {
         mix.chords.volume = 80;
         mix.melody.enabled = true;
         mix.melody.volume = 60;
+        mix.instrumental.enabled = true;
+        mix.instrumental.volume = 40;
         mix.master.volume = 50;
         mix.metronome.enabled = true;
         mix.metronome.volume = 30;
@@ -220,6 +234,7 @@ mod tests {
         assert_eq!(mix.levels().recording, 0.);
         assert_eq!(mix.levels().chords, 0.4);
         assert_eq!(mix.levels().melody, 0.3);
+        assert_eq!(mix.levels().instrumental, 0.2);
         assert_eq!(mix.levels().metronome, 0.15);
         assert_eq!(mix.levels().count, 0.35);
         mix.toggle_chords_only();
@@ -237,7 +252,9 @@ mod tests {
             ],
             [0.; 5]
         );
+        assert_eq!(levels.instrumental, 0.);
         let export = mix.export_levels();
+        assert_eq!(export.instrumental, 0.4);
         assert_eq!(export.recording, 0.4);
         assert_eq!(export.chords, 0.8);
         assert_eq!(export.melody, 0.6);

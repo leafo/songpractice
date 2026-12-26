@@ -35,7 +35,7 @@ fn check_song(path: &Path) -> Result<()> {
         song.grid.len().div_ceil(song.beats_per_bar),
         song.chords.len(),
         song.lyrics.len(),
-        song.notes.len()
+        song.notes.len() + song.instrumental_notes().count()
     );
     Ok(())
 }
@@ -929,6 +929,59 @@ mod tests {
         assert!(screen.app.playing && screen.app.mix == mix);
         screen.app.play(true);
         assert!(screen.find("COUNT-IN").is_some() && screen.find("Start on G").is_none());
+    }
+
+    #[test]
+    fn instrumental_keeps_karaoke_rows_stable_across_rests() {
+        let mut screen = Screen::new(vec2(960., 680.));
+        let mut song = Song::load(Path::new("sample_songs/old-dan-tucker.json")).unwrap();
+        let first = song.lyrics[0].times[0];
+        let second = song.lyrics[1].times[0];
+        let rest = (song.lyrics[0].end() + second) / 2.;
+        let opening = song.lyrics[0].words.join(" ");
+        let preview = song.lyrics[2].words.join(" ");
+        song.instrumentals.push(song::Instrumental {
+            name: "Lead".into(),
+            notes: vec![(0., second + 1., 61)],
+        });
+        screen.app.songs[0] = Arc::new(song);
+        screen.app.seek(0.5);
+        let title = screen.find("Lead").unwrap();
+        assert!(screen.find(&opening).is_none());
+        screen.app.seek(first - 1.);
+        let caption = screen.find("Lead").unwrap();
+        assert!(caption.bottom() < title.top());
+        screen.app.seek(rest);
+        assert_eq!(screen.find("Lead"), Some(caption));
+        let row = screen.find(&preview).unwrap();
+        screen.app.seek(second + 0.1);
+        assert_eq!(screen.find("Lead"), Some(caption));
+        assert_eq!(screen.find(&preview), Some(row));
+    }
+
+    #[test]
+    fn instrumental_guide_is_independent_during_vocals() {
+        let mut screen = Screen::new(vec2(960., 680.));
+        let mut song = Song::load(Path::new("sample_songs/old-dan-tucker.json")).unwrap();
+        let start = song.lyrics[0].times[0];
+        let word = song.lyrics[0].words[0].clone();
+        song.instrumentals.push(song::Instrumental {
+            name: "Lead".into(),
+            notes: vec![(start, start + 0.4, 61)],
+        });
+        screen.app.songs[0] = Arc::new(song);
+        screen.app.seek(start + 0.1);
+        assert!(screen.find("Lead").is_some());
+        let note = screen.find("C#").unwrap();
+        let lyric = screen.find(&word).unwrap();
+        assert!(note.bottom() < lyric.top());
+        screen.key(Key::F2);
+        screen.click_label("Instrumental");
+        assert!(screen.app.mix.instrumental.enabled && !screen.app.mix.melody.enabled);
+        assert!(screen.find("Reset mix").unwrap().bottom() <= screen.size.y);
+        screen.click_label("Recording");
+        screen.click_label("Reset mix");
+        assert!(!screen.app.mix.instrumental.enabled);
     }
 
     #[test]

@@ -11,8 +11,15 @@ pub const GREY: Color32 = Color32::from_rgb(168, 186, 201);
 const PANEL: Color32 = Color32::from_rgb(25, 40, 57);
 pub const GRID: Color32 = Color32::from_rgb(46, 64, 83);
 const BLUE: Color32 = Color32::from_rgb(136, 183, 238);
+const LAVENDER: Color32 = Color32::from_rgb(196, 161, 255);
 const HEAD: f32 = 360.;
 const BEAT_WIDTH: f32 = 76.;
+fn pitch_name(m: u8) -> &'static str {
+    [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ][(m % 12) as usize]
+}
+
 pub fn setup(ctx: &Context) {
     ctx.all_styles_mut(|s| {
         s.visuals.widgets.inactive.bg_fill = GRID;
@@ -428,15 +435,39 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
     }
     v.fill(v.rect(0., 158., 1280., 397.), 0., PANEL);
     let notes: &[_] = if aids.hide_vocal_cues { &[] } else { &s.notes };
-    let mut pitches: Vec<_> = notes.iter().map(|n| n.2).collect();
+    let timed_lyrics: &[_] = if aids.hide_vocal_cues || aids.hide_lyrics {
+        &[]
+    } else {
+        &s.lyrics
+    };
+    let two_lanes = timed_lyrics.iter().any(|l| l.lane == 1);
+    let mut pitches: Vec<_> = notes
+        .iter()
+        .chain(s.instrumental_notes())
+        .map(|n| n.2)
+        .collect();
     pitches.sort_unstable();
     pitches.dedup();
     let lo = *pitches.first().unwrap_or(&48) as f32;
     let hi = *pitches.last().unwrap_or(&60) as f32;
+    // Reserve a third text row only for charts with simultaneous lyrics and lead.
+    let shared = s.instrumentals.iter().any(|part| {
+        let end = part.end();
+        timed_lyrics
+            .iter()
+            .any(|line| line.times[0] < end && line.end() > part.notes[0].0)
+    });
+    let label_y = match (shared, two_lanes) {
+        (true, true) => 475.,
+        (true, false) => 495.,
+        _ => 523.,
+    };
+    let pitch_height = f32::min(188., label_y - 318.);
     let py = |m: u8| {
         let rank = pitches.len() - pitches.partition_point(|&n| n <= m);
         let steps = (pitches.len() - 1).max(1) as f32;
-        289. + 188. * (0.6 * rank as f32 / steps + 0.4 * (hi - m as f32) / (hi - lo).max(1.))
+        289. + pitch_height
+            * (0.6 * rank as f32 / steps + 0.4 * (hi - m as f32) / (hi - lo).max(1.))
     };
     for &m in &pitches {
         v.line((66., py(m)), (1280., py(m)), 1., GRID)
@@ -502,11 +533,11 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             if on { MINT } else { WHITE },
         );
     }
-    for &(a, z, m) in notes {
+    let draw_note = |&(a, z, m): &crate::song::TimedNote, color: Color32| {
         let l = at(a);
         let end = at(z);
         if end < 0. || l > 1280. {
-            continue;
+            return;
         }
         v.fill(
             v.rect(l, py(m) - 6.7, (end - l - 2.).max(3.), 13.4),
@@ -514,17 +545,34 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             if !counting && a <= t && t < z {
                 GOLD
             } else {
-                BLUE
+                color
             },
+        );
+    };
+    for note in notes {
+        draw_note(note, BLUE);
+    }
+    for note @ &(a, z, m) in s.instrumental_notes() {
+        draw_note(note, LAVENDER);
+        let center = (at(a) + at(z)) * 0.5;
+        if !(-30. ..=1310.).contains(&center) {
+            continue;
+        }
+        let color = if !counting && a <= t && t < z {
+            GOLD
+        } else {
+            LAVENDER
+        };
+        v.txt(
+            center,
+            label_y,
+            mid,
+            pitch_name(m),
+            24. * zoom.min(1.),
+            color,
         );
     }
     let mut right = [-10000.; 2];
-    let timed_lyrics: &[_] = if aids.hide_vocal_cues || aids.hide_lyrics {
-        &[]
-    } else {
-        &s.lyrics
-    };
-    let two_lanes = timed_lyrics.iter().any(|l| l.lane == 1);
     for line in timed_lyrics {
         if at(line.end()) < -300. || at(line.times[0]) > 1500. {
             continue;
@@ -562,9 +610,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
     v.fill(v.rect(0., 158., 65., 397.), 0., BG);
     v.txt(10., 249., left, "BAR", 14., GREY);
     for &m in &pitches {
-        let n = [
-            "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
-        ][(m % 12) as usize];
+        let n = pitch_name(m);
         v.txt(
             10.,
             py(m),
@@ -654,10 +700,32 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
         );
         return;
     }
+    let display = lyric_display(if aids.hide_lyrics { &[] } else { &s.lyrics }, t);
+    // Cue the next lead as it enters the timeline during a vocal rest.
+    let instrumental = s
+        .instrumentals
+        .iter()
+        .find(|part| part.active(t))
+        .or_else(|| {
+            if display.primary.is_some() {
+                return None;
+            }
+            s.instrumentals
+                .iter()
+                .filter(|part| part.notes[0].0 > t && at(part.notes[0].0) <= 1280.)
+                .min_by(|a, b| a.notes[0].0.total_cmp(&b.notes[0].0))
+        });
+    if let Some(part) = instrumental {
+        if display.primary.is_none() {
+            v.txt(640., 615., mid, &part.name, 40., LAVENDER);
+            return;
+        }
+        // Keep both karaoke rows in place through lead-ins and short rests.
+        v.txt(640., 574., mid, &part.name, 21., LAVENDER);
+    }
     if aids.hide_lyrics {
         return;
     }
-    let display = lyric_display(&s.lyrics, t);
     let draw_line = |l: &Line, y: f32, size: f32, upcoming: Color32| {
         let mut job = egui::text::LayoutJob::default();
         for (i, w) in l.words.iter().enumerate() {

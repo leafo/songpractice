@@ -66,7 +66,7 @@ def main():
     song = dict(version=1, title=tags.get("title", audio.stem), artist=tags.get("artist", ""),
                 audio=os.path.relpath(audio, target.parent), duration=duration,
                 key="", capo=args.capo, beats_per_bar=None, beat_unit=4, shapes={}, sections=[], chords=[], beats=[],
-                lyrics=[], notes=[])
+                lyrics=[], notes=[], instrumentals=[])
     with draft.open("x", encoding="utf-8") as handle:
         json.dump(song, handle, ensure_ascii=False, indent=2)
         handle.write("\n")

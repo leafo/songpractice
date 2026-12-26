@@ -14,7 +14,7 @@ Use **More → Capo** to change guitar shapes without changing the audio. The ap
 
 ## Adding songs
 
-Follow the [transcription guide](TRANSCRIBING.md) to create a chart in `songs/`. Set `"capo": 2` for a default capo at fret 2, or omit it for no capo. Write keys and chords at concert pitch. Restart the player to load the chart.
+Follow the [transcription guide](TRANSCRIBING.md) to create a chart in `songs/`. Set `"capo": 2` for a default capo at fret 2, or omit it for no capo. Write chord symbols, vocal notes and instrumental parts at concert pitch. Restart the player to load the chart.
 
 ## Checking charts and playback
 
