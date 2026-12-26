@@ -1,6 +1,7 @@
 use crate::{
     App,
     audio::{self, Clock},
+    mixer::{Levels, Mixer},
     song::Song,
     view,
 };
@@ -22,9 +23,25 @@ use std::{
 const WIDTH: u32 = 1280;
 const FPS: u32 = 30;
 
+const MIX_ENV: &str = "SONGPRACTICE_EXPORT_MIX";
 const AIDS_ENV: &str = "SONGPRACTICE_EXPORT_AIDS";
 const CAPO_ENV: &str = "SONGPRACTICE_EXPORT_CAPO";
 const PROGRESS_ENV: &str = "SONGPRACTICE_EXPORT_PROGRESS";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ExportMix {
+    levels: Levels,
+    count_in: bool,
+}
+
+impl From<Mixer> for ExportMix {
+    fn from(mixer: Mixer) -> Self {
+        Self {
+            levels: mixer.export_levels(),
+            count_in: mixer.count.enabled,
+        }
+    }
+}
 
 pub struct Job {
     pub child: Child,
@@ -38,12 +55,14 @@ impl Job {
         output: PathBuf,
         capo: usize,
         aids: view::PracticeAids,
+        mixer: Mixer,
     ) -> Result<Self> {
         let mut child = Command::new(std::env::current_exe()?)
             .arg("--export")
             .arg(chart)
             .arg(&output)
             .env(PROGRESS_ENV, "1")
+            .env(MIX_ENV, serde_json::to_string(&ExportMix::from(mixer))?)
             .env(AIDS_ENV, serde_json::to_string(&aids)?)
             .env(CAPO_ENV, capo.to_string())
             .stdout(Stdio::piped())
@@ -71,10 +90,12 @@ impl Job {
     }
 }
 
-fn chapters(song: &Song, duration: f64, mut writer: impl Write) -> Result<()> {
+fn chapters(song: &Song, count: f64, duration: f64, mut writer: impl Write) -> Result<()> {
     writeln!(writer, ";FFMETADATA1")?;
-    let count = song.count(0.);
-    let mut markers = vec![(0., "Count-in")];
+    let mut markers = Vec::new();
+    if count > 0. {
+        markers.push((0., "Count-in"));
+    }
     markers.extend(
         song.sections
             .iter()
@@ -105,7 +126,13 @@ struct Temp(std::path::PathBuf);
 impl Temp {
     fn create(ext: &str) -> Result<(Self, std::fs::File)> {
         let path = std::env::temp_dir().join(format!("songpractice-{}.{ext}", std::process::id()));
-        let file = std::fs::File::create_new(&path)?;
+        let mut options = std::fs::File::options();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.write(true).create_new(true).open(&path)?;
         Ok((Self(path), file))
     }
 }
@@ -147,7 +174,12 @@ pub fn render(song: Arc<Song>, dest: &Path, limit: Option<f64>, preview: bool) -
     let mut painter = egui_glow::Painter::new(gl.clone(), "", None, false)?;
     let ctx = Context::default();
     view::setup(&ctx);
-    let count = song.count(0.);
+    let mix: ExportMix = std::env::var(MIX_ENV)
+        .ok()
+        .map(|json| serde_json::from_str(&json))
+        .transpose()?
+        .unwrap_or_else(|| Mixer::default().into());
+    let count = if mix.count_in { song.count(0.) } else { 0. };
     let duration = (song.duration + count).min(limit.unwrap_or(f64::INFINITY));
     ensure!(preview || duration > 0., "Duration must be positive");
     let mut cmd = Command::new("ffmpeg");
@@ -166,56 +198,58 @@ pub fn render(song: Arc<Song>, dest: &Path, limit: Option<f64>, preview: bool) -
         "-i",
         "pipe:0",
     ]);
-    // Supply the same click PCM that the player queues, followed by the original recording.
     let (temp, metadata);
     if preview {
         cmd.args(["-frames:v", "1"]);
     } else {
-        let pcm = audio::clicks(&song, 0., 1.);
-        let mut f;
+        let f;
         (temp, f) = Temp::create("raw")?;
+        audio::export_audio(&song, mix.levels, mix.count_in, duration, f)?;
         let meta;
         (metadata, meta) = Temp::create("ffmeta")?;
-        chapters(&song, duration, meta)?;
-        f.write_all(&pcm.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>())?;
-        cmd.args(["-f", "f32le", "-ar", "44100", "-ac", "2", "-i"])
-            .arg(&temp.0)
-            .arg("-i")
-            .arg(&song.audio)
-            .args(["-f", "ffmetadata", "-i"])
-            .arg(&metadata.0)
-            .args([
-                "-map_chapters",
-                "3",
-                "-metadata",
-                &format!("title={}", song.title),
-                "-metadata",
-                &format!("artist={}", song.artist),
-            ])
-            .args([
-                "-filter_complex",
-                "[1:a][2:a]concat=n=2:v=0:a=1[a]",
-                "-map",
-                "0:v",
-                "-map",
-                "[a]",
-                "-t",
-                &duration.to_string(),
-                "-pix_fmt",
-                "yuv420p",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-crf",
-                "16",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "256k",
-                "-movflags",
-                "+faststart",
-            ]);
+        chapters(&song, count, duration, meta)?;
+        cmd.args([
+            "-f",
+            "f32le",
+            "-ar",
+            &audio::RATE.to_string(),
+            "-ac",
+            "2",
+            "-i",
+        ])
+        .arg(&temp.0)
+        .args(["-f", "ffmetadata", "-i"])
+        .arg(&metadata.0)
+        .args([
+            "-map_chapters",
+            "2",
+            "-metadata",
+            &format!("title={}", song.title),
+            "-metadata",
+            &format!("artist={}", song.artist),
+        ])
+        .args([
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-t",
+            &duration.to_string(),
+            "-pix_fmt",
+            "yuv420p",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "16",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "256k",
+            "-movflags",
+            "+faststart",
+        ]);
     }
     let mut invoke = || -> Result<()> {
         let mut child = cmd

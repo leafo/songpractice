@@ -257,6 +257,109 @@ fn recording<'a>(
     Ok(&cached.as_ref().unwrap().1)
 }
 
+// Both playback and export supply stereo recording samples (or silence).
+// Apply the same per-channel gains, synth voices and chart clicks to each block.
+struct Backing<'a> {
+    song: &'a Song,
+    start: f64,
+    rate: f64,
+    synth: Synth,
+    track: Vec<f32>,
+}
+
+impl<'a> Backing<'a> {
+    fn new(song: &'a Song, start: f64, end: f64, rate: f64) -> Self {
+        Self {
+            song,
+            start,
+            rate,
+            synth: Synth::new(song, start, end, rate),
+            track: Vec::with_capacity(2048),
+        }
+    }
+
+    fn mix(
+        &mut self,
+        out: &mut [f32],
+        produced: usize,
+        previous: Levels,
+        mix: Levels,
+        loop_frames: Option<usize>,
+    ) {
+        self.track.resize(out.len(), 0.);
+        let track = &mut self.track;
+        for (i, sample) in out.iter_mut().enumerate() {
+            *sample *= gain(previous.recording, mix.recording, i / 2);
+        }
+        if mix.chords > 0. || previous.chords > 0. {
+            self.synth.render_chords(produced, track);
+            add_track(out, track, previous.chords, mix.chords);
+        }
+        if mix.melody > 0. || previous.melody > 0. {
+            self.synth.render_melody(produced, track);
+            add_track(out, track, previous.melody, mix.melody);
+        }
+        if let Some(len) = loop_frames {
+            for (i, pair) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                let gain = (produced + i).min(len - produced - i).min(128) as f32 / 128.;
+                for v in pair {
+                    *v *= gain
+                }
+            }
+        }
+        if mix.metronome > 0. || previous.metronome > 0. {
+            track.fill(0.);
+            mix_metronome(self.song, self.start, self.rate, produced, track);
+            add_track(out, track, previous.metronome, mix.metronome);
+        }
+    }
+}
+
+pub fn export_audio(
+    song: &Song,
+    levels: Levels,
+    count_in: bool,
+    duration: f64,
+    mut writer: impl std::io::Write,
+) -> Result<()> {
+    let frames = (duration * RATE as f64).round() as usize;
+    let mut bytes = Vec::with_capacity(8192);
+    let mut write = |samples: &[f32]| {
+        bytes.clear();
+        bytes.extend(samples.iter().flat_map(|v| v.clamp(-1., 1.).to_le_bytes()));
+        writer.write_all(&bytes)
+    };
+    let mut remaining = frames;
+    if count_in {
+        let intro = clicks(song, 0., 1.);
+        let n = remaining.min(intro.len() / 2);
+        let mut out = vec![0.; n * 2];
+        add_track(&mut out, &intro[..2 * n], levels.count, levels.count);
+        write(&out)?;
+        remaining -= n;
+    }
+    if remaining == 0 {
+        return Ok(());
+    }
+    let recording = if levels.recording > 0. {
+        decode(&song.audio)?
+    } else {
+        Vec::new()
+    };
+    let mut backing = Backing::new(song, 0., song.duration, RATE as f64);
+    let mut block = [0.; 2048];
+    for frame in (0..remaining).step_by(1024) {
+        let out = &mut block[..2 * (remaining - frame).min(1024)];
+        let start = (2 * frame).min(recording.len());
+        let n = out.len().min(recording.len() - start);
+        out[..n].copy_from_slice(&recording[start..start + n]);
+        out[n..].fill(0.);
+        backing.mix(out, frame, levels, levels, None);
+        write(out)?;
+    }
+    Ok(())
+}
+
 fn stream(
     p: &Play,
     cached: &mut Option<(Arc<Song>, Vec<f32>)>,
@@ -269,7 +372,6 @@ fn stream(
     if previous.recording > 0. {
         recording(&p.song, cached)?;
     }
-    let mut track = Vec::with_capacity(2048);
     let sdl = sdl2::init().map_err(|e| anyhow!(e))?;
     let audio = sdl.audio().map_err(|e| anyhow!(e))?;
     let spec = sdl2::audio::AudioSpecDesired {
@@ -295,7 +397,7 @@ fn stream(
     let mut out = Vec::with_capacity(2048);
     let mut running = false;
     loop {
-        let synth = Synth::new(&p.song, start, end, rate);
+        let mut backing = Backing::new(&p.song, start, end, rate);
         let len = frames(end - start).max(1);
         let mut stretch = None;
         let mut cursor = 0;
@@ -367,37 +469,11 @@ fn stream(
                         }
                     }
                     out.truncate(2 * (len - produced));
-                    for (i, sample) in out.iter_mut().enumerate() {
-                        *sample *= gain(previous.recording, mix.recording, i / 2);
-                    }
                 } else {
                     stretch = None;
                     out.resize(2 * (len - produced).min(1024), 0.);
                 }
-                if mix.chords > 0. || previous.chords > 0. {
-                    track.resize(out.len(), 0.);
-                    synth.render_chords(produced, &mut track);
-                    add_track(&mut out, &track, previous.chords, mix.chords);
-                }
-                if mix.melody > 0. || previous.melody > 0. {
-                    track.resize(out.len(), 0.);
-                    synth.render_melody(produced, &mut track);
-                    add_track(&mut out, &track, previous.melody, mix.melody);
-                }
-                if p.repeat.is_some() {
-                    for (i, pair) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-                        let gain = (produced + i).min(len - produced - i).min(128) as f32 / 128.;
-                        for v in pair {
-                            *v *= gain
-                        }
-                    }
-                }
-                if mix.metronome > 0. || previous.metronome > 0. {
-                    track.resize(out.len(), 0.);
-                    track.fill(0.);
-                    mix_metronome(&p.song, start, rate, produced, &mut track);
-                    add_track(&mut out, &track, previous.metronome, mix.metronome);
-                }
+                backing.mix(&mut out, produced, previous, mix, p.repeat.map(|_| len));
                 produced += out.len() / 2;
             }
             previous = mix;
@@ -415,6 +491,38 @@ fn stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn export_count_in_and_song_clicks_have_independent_timing_and_gain() {
+        let song = Song::load(Path::new("sample_songs/old-dan-tucker.json")).unwrap();
+        let intro = clicks(&song, 0., 1.);
+        let mut beat = vec![0.; 4098];
+        mix_metronome(&song, 0., RATE as f64, 0, &mut beat);
+        assert!(beat.iter().any(|&v| v != 0.));
+        let levels = Levels {
+            count: 0.25,
+            metronome: 0.5,
+            ..Levels::default()
+        };
+        for count in [false, true] {
+            let mut expected = if count {
+                intro.iter().map(|v| v * 0.25).collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            expected.extend(beat.iter().map(|v| v * 0.5));
+            let mut bytes = Vec::new();
+            let duration = expected.len() as f64 / (2 * RATE) as f64;
+            export_audio(&song, levels, count, duration, &mut bytes).unwrap();
+            let samples = bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .map(f32::from_le_bytes);
+            assert!(samples.eq(expected));
+        }
+    }
+
     #[test]
     fn live_mix_ramps_both_channels_together() {
         let mut out = vec![0.25; 2048];

@@ -306,6 +306,7 @@ impl App {
             output,
             self.guitars[self.index].capo,
             self.aids,
+            self.mix,
         )?);
         self.message.clear();
         Ok(())

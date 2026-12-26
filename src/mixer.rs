@@ -99,8 +99,7 @@ impl Default for Mixer {
     }
 }
 
-// Snapshot for the audio worker. Master gain applies to every source.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct Levels {
     pub recording: f32,
     pub chords: f32,
@@ -111,7 +110,14 @@ pub struct Levels {
 
 impl Mixer {
     pub fn levels(self) -> Levels {
-        let master = self.master.gain();
+        self.levels_with_master(self.master.gain())
+    }
+
+    pub fn export_levels(self) -> Levels {
+        self.levels_with_master(1.)
+    }
+
+    fn levels_with_master(self, master: f32) -> Levels {
         Levels {
             recording: master * self.recording.gain(),
             chords: master * self.chords.gain(),
@@ -231,6 +237,12 @@ mod tests {
             ],
             [0.; 5]
         );
+        let export = mix.export_levels();
+        assert_eq!(export.recording, 0.4);
+        assert_eq!(export.chords, 0.8);
+        assert_eq!(export.melody, 0.6);
+        assert_eq!(export.metronome, 0.3);
+        assert_eq!(export.count, 0.7);
         mix.master.enabled = true;
         assert_eq!(mix.levels().recording, 0.2);
     }

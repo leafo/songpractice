@@ -10,7 +10,7 @@ The player loads `songs/` if it contains a JSON chart and falls back to `sample_
 
 Use **More → Capo** to change guitar shapes without changing the audio. The app remembers the fret per song until you quit. **Reset capo** restores the chart setting.
 
-**More → Export MP4** uses the capo and **Practice aids** settings in effect when you start the export.
+**More → Export MP4** uses the current capo, practice aids, and mixer channels, including the count-in. Exports always play at normal speed and ignore master volume and mute.
 
 ## Adding songs
 
