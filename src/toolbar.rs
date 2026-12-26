@@ -17,7 +17,7 @@ const SECTION: Color32 = Color32::from_rgb(34, 53, 74);
 const SECTION_NOW: Color32 = Color32::from_rgb(59, 83, 108);
 const HEIGHT: f32 = 40.;
 const GAP: f32 = 8.;
-const SPEEDS: [u32; 10] = [40, 50, 60, 70, 75, 80, 90, 100, 110, 125];
+const SPEEDS: [usize; 10] = [40, 50, 60, 70, 75, 80, 90, 100, 110, 125];
 const SHORTCUTS: [(&str, &str); 16] = [
     ("Space", "Play or pause"),
     ("Shift + Space", "Play, count-in reversed"),
@@ -289,14 +289,93 @@ fn menu_item(ui: &mut Ui, text: &str, key: &str, enabled: bool) -> bool {
     .clicked()
 }
 
-fn stepper(ui: &mut Ui, value: &mut usize, range: std::ops::RangeInclusive<usize>) {
-    let (min, max) = (*range.start(), *range.end());
-    if ui.button("−").clicked() {
-        *value = value.saturating_sub(1).max(min);
-    }
-    ui.add(DragValue::new(value).range(range));
-    if ui.button("+").clicked() {
-        *value = (*value + 1).min(max);
+#[derive(Clone, Copy, PartialEq)]
+enum Stepper {
+    Speed,
+    Zoom,
+    Capo,
+    Bar { looping: bool },
+}
+
+impl Stepper {
+    fn show(
+        self,
+        ui: &mut Ui,
+        value: &mut usize,
+        range: std::ops::RangeInclusive<usize>,
+    ) -> Response {
+        let (min, max) = (*range.start(), *range.end());
+        let (width, height, side, step) = match self {
+            Self::Speed => (126., HEIGHT, 34., 5),
+            Self::Zoom => (116., 32., 29., 20),
+            _ => (116., 32., 29., 1),
+        };
+        let size = vec2(width, height);
+        ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 0.;
+            ui.spacing_mut().button_padding.x = 3.;
+            let button = |text, left| {
+                let radius = if left {
+                    CornerRadius {
+                        nw: 6,
+                        sw: 6,
+                        ..CornerRadius::ZERO
+                    }
+                } else {
+                    CornerRadius {
+                        ne: 6,
+                        se: 6,
+                        ..CornerRadius::ZERO
+                    }
+                };
+                Button::new(RichText::new(text).size(16.).color(WHITE))
+                    .corner_radius(radius)
+                    .min_size(vec2(side, height))
+            };
+            if ui.add(button("−", true)).clicked() {
+                *value = value.saturating_sub(step).max(min);
+            }
+            let res = ui
+                .scope(|ui| {
+                    ui.spacing_mut().interact_size = vec2(width - side * 2., height);
+                    ui.style_mut().visuals.widgets.inactive.corner_radius = CornerRadius::ZERO;
+                    ui.style_mut().visuals.widgets.hovered.corner_radius = CornerRadius::ZERO;
+                    ui.style_mut().visuals.widgets.active.corner_radius = CornerRadius::ZERO;
+                    // Keep the preview local until release when a change would restart playback.
+                    let id = ui.next_auto_id().with("preview");
+                    let mut preview = ui
+                        .data_mut(|data| data.remove_temp::<usize>(id))
+                        .unwrap_or(*value);
+                    let mut input = DragValue::new(&mut preview)
+                        .range(range)
+                        .update_while_editing(false);
+                    if matches!(self, Self::Speed | Self::Zoom) {
+                        input = input
+                            .custom_formatter(|v, _| format!("{v:.0}%"))
+                            .custom_parser(|text| text.trim_end_matches('%').parse().ok());
+                    }
+                    if self == Self::Speed {
+                        ui.style_mut().explanation_tooltips = false;
+                    }
+                    let res = ui.add(input);
+                    let defer = matches!(self, Self::Speed | Self::Bar { looping: true });
+                    if defer && res.dragged() {
+                        ui.data_mut(|data| data.insert_temp(id, preview));
+                    } else if res.changed() || res.drag_stopped() {
+                        *value = preview;
+                    }
+                    if self == Self::Speed && res.clicked() {
+                        res.surrender_focus();
+                    }
+                    res
+                })
+                .inner;
+            if ui.add(button("+", false)).clicked() {
+                *value = (*value + step).min(max);
+            }
+            res
+        })
+        .inner
     }
 }
 
@@ -482,41 +561,9 @@ impl App {
 
     fn speed_tools(&mut self, ui: &mut Ui) {
         let old = self.speed;
-        let percent = format!("{old}%");
-        let speed = ui
-            .scope(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.;
-                let left = CornerRadius {
-                    nw: 6,
-                    sw: 6,
-                    ..CornerRadius::ZERO
-                };
-                let right = CornerRadius {
-                    ne: 6,
-                    se: 6,
-                    ..CornerRadius::ZERO
-                };
-                let part = |ui: &mut Ui, name, text, width, corners| {
-                    Tool {
-                        name,
-                        text,
-                        width,
-                        corners,
-                        ..Default::default()
-                    }
-                    .show(ui)
-                };
-                if part(ui, "Slower by 5%", "−", 34., left).clicked() {
-                    self.speed = (self.speed - 5).max(40);
-                }
-                let speed = part(ui, "Speed", &percent, 58., CornerRadius::ZERO)
-                    .on_hover_text("Choose speed");
-                if part(ui, "Faster by 5%", "+", 34., right).clicked() {
-                    self.speed = (self.speed + 5).min(125);
-                }
-                speed
-            })
-            .inner;
+        let speed = Stepper::Speed
+            .show(ui, &mut self.speed, 40..=125)
+            .on_hover_text("Drag to adjust speed or click for presets");
         menu(&speed, true, "speed_menu", RectAlign::BOTTOM, 304., |ui| {
             Grid::new("speeds").spacing([6., 6.]).show(ui, |ui| {
                 for (i, percent) in SPEEDS.into_iter().enumerate() {
@@ -628,9 +675,15 @@ impl App {
                 let old = (self.a, self.b);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Bars").color(GREY));
-                    stepper(ui, &mut self.a, 1..=self.b);
+                    Stepper::Bar {
+                        looping: self.repeat,
+                    }
+                    .show(ui, &mut self.a, 1..=self.b);
                     ui.label(RichText::new("to").color(GREY));
-                    stepper(ui, &mut self.b, self.a..=s.bars());
+                    Stepper::Bar {
+                        looping: self.repeat,
+                    }
+                    .show(ui, &mut self.b, self.a..=s.bars());
                 });
                 if old != (self.a, self.b) && self.repeat {
                     self.start_loop();
@@ -666,18 +719,9 @@ impl App {
                     ui.add_space(10.);
                     ui.label(RichText::new("Zoom").color(WHITE));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("+").clicked() {
-                            self.zoom = (self.zoom + 0.2).min(2.);
-                        }
-                        ui.add_sized(
-                            [48., 32.],
-                            Label::new(
-                                RichText::new(format!("{:.0}%", self.zoom * 100.)).color(WHITE),
-                            ),
-                        );
-                        if ui.button("−").clicked() {
-                            self.zoom = (self.zoom - 0.2).max(0.8);
-                        }
+                        let mut zoom = (self.zoom * 100.).round() as usize;
+                        Stepper::Zoom.show(ui, &mut zoom, 80..=200);
+                        self.zoom = zoom as f32 / 100.;
                     });
                 });
                 let song = &self.songs[self.index];
@@ -687,13 +731,7 @@ impl App {
                     ui.add_space(10.);
                     ui.label(RichText::new("Capo").color(WHITE));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.allocate_ui_with_layout(
-                            vec2(116., 32.),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                stepper(ui, &mut capo, 0..=crate::guitar::MAX_CAPO);
-                            },
-                        );
+                        Stepper::Capo.show(ui, &mut capo, 0..=crate::guitar::MAX_CAPO);
                     });
                 });
                 if menu_item(

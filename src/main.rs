@@ -111,7 +111,7 @@ struct App {
     aids: view::PracticeAids,
     // Shift+Space can start a count-in while the count-in setting is off.
     extra_count: bool,
-    speed: u32,
+    speed: usize,
     zoom: f32,
     repeat: bool,
     a: usize,
@@ -766,6 +766,62 @@ mod tests {
         fn is_open(&self, menu: &str) -> bool {
             Popup::is_id_open(&self.ctx, Id::new(menu))
         }
+    }
+
+    #[test]
+    fn tempo_drag_previews_until_release_and_click_still_opens_presets() {
+        let mut screen = Screen::new(vec2(960., 680.));
+        screen.app.play(false);
+        let start = screen.find("100%").unwrap().center();
+        screen.frame(pointer_events(start, true));
+        let left = start - vec2(32., 0.);
+        screen.frame(vec![Event::PointerMoved(left)]);
+        assert!(screen.find("92%").is_some());
+        assert_eq!(screen.app.speed, 100);
+        let right = start + vec2(12., 0.);
+        screen.frame(vec![Event::PointerMoved(right)]);
+        assert!(screen.find("103%").is_some());
+        assert_eq!(screen.app.speed, 100);
+        screen.frame(pointer_events(right, false));
+        assert_eq!(screen.app.speed, 103);
+        assert!(!screen.is_open("speed_menu"));
+        screen.click_label("103%");
+        assert!(screen.is_open("speed_menu"));
+        screen.click_label("75%");
+        assert_eq!(screen.app.speed, 75);
+        assert!(screen.app.playing);
+    }
+
+    #[test]
+    fn active_loop_bar_drag_restarts_only_on_release() {
+        let mut screen = Screen::new(vec2(960., 680.));
+        screen.app.start_loop();
+        screen.app.play(false);
+        let label = screen.find("Loop 1–4").unwrap().center();
+        screen.click(label + vec2(76., 0.));
+        assert!(screen.is_open("loop_menu"));
+        let start = screen.find("1").unwrap().center();
+        let end = start + vec2(8., 0.);
+        screen.frame(pointer_events(start, true));
+        screen.frame(vec![Event::PointerMoved(end)]);
+        assert_eq!(screen.app.a, 1);
+        screen.frame(pointer_events(end, false));
+        assert_eq!(screen.app.a, 3);
+        assert_eq!(screen.app.clock.t, screen.app.songs[0].bar(2));
+    }
+
+    #[test]
+    fn zoom_drag_is_live_and_buttons_keep_twenty_percent_steps() {
+        let mut screen = Screen::new(vec2(960., 680.));
+        screen.click(pos2(928., 32.));
+        let start = screen.find("100%").unwrap().center();
+        let end = start + vec2(32., 0.);
+        screen.frame(pointer_events(start, true));
+        screen.frame(vec![Event::PointerMoved(end)]);
+        assert_eq!(screen.app.zoom, 1.08);
+        screen.frame(pointer_events(end, false));
+        screen.click(start + vec2(43., 0.));
+        assert_eq!(screen.app.zoom, 1.28);
     }
 
     #[test]
