@@ -9,7 +9,7 @@ use std::{
     path::Path,
     process::Command,
     sync::{Arc, Mutex, mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 pub const RATE: usize = 44100;
 pub fn decode(path: &Path) -> Result<Vec<f32>> {
@@ -406,6 +406,26 @@ pub fn export_audio(
     Ok(())
 }
 
+// The audio device can take queued sound in bursts of 100 ms or more. This moves
+// the position forward with the system clock and pulls it toward the queue's
+// position over about a second, so scrolling is even and stays with the sound.
+#[derive(Default)]
+struct Position {
+    frames: f64,
+}
+impl Position {
+    // Keeps the position close to the queue's when the device stalls.
+    const MAX_LEAD: f64 = 4096.;
+
+    fn advance(&mut self, queue_frames: usize, seconds: f64) -> usize {
+        let target = queue_frames as f64;
+        let next = self.frames + seconds * RATE as f64;
+        let next = next + (target - next) * seconds.min(1.);
+        self.frames = next.min(target + Self::MAX_LEAD).max(self.frames);
+        self.frames as usize
+    }
+}
+
 fn stream(
     p: &Play,
     cached: &mut Option<(Arc<Song>, Vec<f32>)>,
@@ -442,6 +462,8 @@ fn stream(
     let mut pre = 0;
     let mut out = Vec::with_capacity(2048);
     let mut running = false;
+    let mut position = Position::default();
+    let mut updated = Instant::now();
     loop {
         let mut backing = Backing::new(&p.song, start, end, rate, p.semitones);
         let len = frames(end - start).max(1);
@@ -457,12 +479,17 @@ fn stream(
             if !running && (queued >= 4096 || produced == len) {
                 queue.resume();
                 running = true;
+                updated = Instant::now();
             }
             if produced == len && p.repeat.is_some() {
                 break;
             }
-            if queued > 6144 || produced == len {
-                let elapsed = sent - queued;
+            if running {
+                let now = Instant::now();
+                let elapsed = position
+                    .advance(sent - queued, (now - updated).as_secs_f64())
+                    .min(sent);
+                updated = now;
                 let played = elapsed.saturating_sub(intro.len() / 2);
                 let done = produced == len && queued == 0;
                 let t = if done {
@@ -479,6 +506,8 @@ fn stream(
                 if done {
                     return Ok(None);
                 }
+            }
+            if queued > 6144 || produced == len {
                 std::thread::sleep(Duration::from_millis(6));
                 continue;
             }
@@ -523,6 +552,35 @@ fn stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn position_is_even_when_the_device_takes_audio_in_bursts() {
+        let (step, burst) = (0.006, 0.1);
+        let mut position = Position::default();
+        let mut previous = 0;
+        for i in 1..5000 {
+            let time = i as f64 * step;
+            let queue = ((time / burst).floor() * burst * RATE as f64) as usize;
+            let frames = position.advance(queue, step);
+            if time > 5. {
+                let speed = (frames - previous) as f64 / (step * RATE as f64);
+                assert!((0.9..1.1).contains(&speed), "{speed} at {time}");
+                let offset = frames as f64 / RATE as f64 - time;
+                assert!(offset.abs() < burst, "{offset} at {time}");
+            }
+            previous = frames;
+        }
+    }
+
+    #[test]
+    fn position_stops_near_the_queue_when_the_device_stalls() {
+        let mut position = Position::default();
+        for _ in 0..1000 {
+            position.advance(RATE, 0.006);
+        }
+        let limit = RATE + Position::MAX_LEAD as usize;
+        assert!((RATE..=limit).contains(&position.advance(RATE, 0.006)));
+    }
+
     #[test]
     fn export_count_in_and_song_clicks_have_independent_timing_and_gain() {
         let song = Song::load(Path::new("sample_songs/old-dan-tucker.json")).unwrap();
