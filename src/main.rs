@@ -1,8 +1,10 @@
 mod audio;
+mod calibration;
 mod export;
 mod guitar;
 mod mixer;
 mod playhead;
+mod settings;
 mod sheet;
 mod song;
 mod synth;
@@ -85,6 +87,7 @@ fn main() -> Result<()> {
         };
         App::from_default_library(root)?
     };
+    app.settings = settings::Store::load();
     app.timing = timing.map(|_| timing::Timing::default());
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
@@ -144,6 +147,8 @@ struct App {
     export: Option<export::Job>,
     message: String,
     timing: Option<timing::Timing>,
+    settings: settings::Store,
+    calibration: Option<calibration::Calibration>,
 }
 impl App {
     fn from_default_library(root: &Path) -> Result<Self> {
@@ -234,6 +239,8 @@ impl App {
             export: None,
             message: String::new(),
             timing: None,
+            settings: settings::Store::default(),
+            calibration: None,
         }
     }
     fn playback_loop(&self, start: f64) -> Option<(f64, f64)> {
@@ -264,6 +271,7 @@ impl App {
             timing.restart();
         }
         self.audio.set_levels(self.levels());
+        self.audio.set_delay(self.settings.current.audio_delay);
         self.audio.send(Some(Play {
             song: s,
             start,
@@ -458,6 +466,12 @@ impl eframe::App for App {
         if !self.playing {
             self.finish_timing();
         }
+        // Wait for the end of a drag instead of writing the file in every frame.
+        if !ui.input(|i| i.pointer.any_down())
+            && let Err(e) = self.settings.save_changes()
+        {
+            self.error = format!("{e:#}");
+        }
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
@@ -486,15 +500,62 @@ impl App {
         if !self.playing {
             return;
         }
-        let speed = self.speed as f64 / 100.;
+        let (speed, duration) = match &self.calibration {
+            Some(calibration) => (1., calibration.song.duration),
+            None => (self.speed as f64 / 100., self.songs[self.index].duration),
+        };
         if let Some(clock) = self.playhead.frame(audio, speed, elapsed) {
             self.clock = clock;
-            self.clock.t = clock.t.min(self.songs[self.index].duration);
-            if let Some(timing) = &mut self.timing {
+            self.clock.t = clock.t.min(duration);
+            if let Some(timing) = &mut self.timing
+                && self.calibration.is_none()
+            {
                 timing.begin_frame(ctx, clock, speed, self.playhead.audio_lead(), work);
             }
         }
     }
+    fn start_calibration(&mut self) {
+        self.pause();
+        let calibration = calibration::Calibration::new(self.clock);
+        self.clock = Clock::default();
+        self.error.clear();
+        self.playhead.stop();
+        self.playing = true;
+        self.audio.set_levels(calibration.levels());
+        self.audio.set_delay(calibration.delay());
+        self.audio.send(Some(Play {
+            song: calibration.song.clone(),
+            start: 0.,
+            speed: 1.,
+            semitones: 0,
+            count: false,
+            repeat: Some((0., calibration.song.duration)),
+        }));
+        self.calibration = Some(calibration);
+    }
+
+    fn calibrate(&mut self, ui: &mut Ui, mut calibration: calibration::Calibration) {
+        let position = (self.clock.t > 0.).then_some(self.clock.t);
+        let action = CentralPanel::default()
+            .frame(Frame::new().fill(BG).inner_margin(12))
+            .show(ui, |ui| calibration.show(ui, position))
+            .inner;
+        if action.is_none() && self.playing {
+            self.audio.set_levels(calibration.levels());
+            self.audio.set_delay(calibration.delay());
+            self.calibration = Some(calibration);
+            return;
+        }
+        if let Some(calibration::Action::Save(delay)) = action {
+            self.settings.current.audio_delay = delay;
+        }
+        self.pause();
+        self.clock = calibration.resume;
+        self.audio.set_levels(self.levels());
+        self.audio.set_delay(self.settings.current.audio_delay);
+        ui.ctx().request_repaint();
+    }
+
     fn finish_timing(&mut self) {
         if let Some(timing) = &mut self.timing {
             timing.finish(&self.songs[self.index].title, self.speed);
@@ -544,6 +605,9 @@ impl App {
     }
 
     fn panel(&mut self, ui: &mut Ui) {
+        if let Some(calibration) = self.calibration.take() {
+            return self.calibrate(ui, calibration);
+        }
         let pressed = |key| {
             ui.input(|i| {
                 i.events.iter().any(|event| {
@@ -1621,5 +1685,58 @@ mod tests {
                 .unwrap();
             assert_eq!(l.words[l.times.partition_point(|&x| x <= t) - 1], "way");
         }
+    }
+
+    #[test]
+    fn audio_delay_is_set_from_the_menu() {
+        let mut screen = Screen::new(vec2(1280., 850.));
+        let more = screen.size.x - 24.;
+        screen.click(pos2(more, 32.));
+        let label = screen.find("Audio delay").unwrap();
+        let value = screen.find("0 ms").unwrap();
+        assert!((label.center().y - value.center().y).abs() < 4.);
+        let plus = pos2(value.center().x + 43., value.center().y);
+        for _ in 0..3 {
+            screen.click(plus);
+        }
+        assert_eq!(screen.app.settings.current.audio_delay, 15);
+        assert!(screen.find("15 ms").is_some());
+    }
+
+    #[test]
+    fn calibration_saves_the_delay_and_returns_to_the_song() {
+        let mut screen = Screen::new(vec2(1280., 850.));
+        screen.app.clock.t = 20.;
+        let open = |screen: &mut Screen| {
+            screen.frame(vec![]);
+            screen.click(pos2(screen.size.x - 24., 32.));
+            let item = screen.find("Calibrate audio delay").unwrap();
+            screen.click(item.center());
+            assert!(screen.find("1. Tap to the click").is_some());
+        };
+        open(&mut screen);
+        screen.key(Key::Escape);
+        assert!(screen.app.calibration.is_none() && !screen.app.playing);
+        assert_eq!(screen.app.clock.t, 20.);
+
+        open(&mut screen);
+        for (title, offset) in [("2. Tap to the flash", 0.2), ("3. Check the result", 0.05)] {
+            for i in 1..=16 {
+                screen.app.clock.t = i as f64 * 0.75 + offset;
+                // Keys and touches both count as taps.
+                if i % 2 == 0 {
+                    screen.key(Key::Space);
+                } else {
+                    screen.click(pos2(200., 600.));
+                }
+            }
+            assert!(screen.find(title).is_some());
+        }
+        assert!(screen.find("150 ms").is_some());
+        let save = screen.find("Save").unwrap();
+        screen.click(save.center());
+        assert_eq!(screen.app.settings.current.audio_delay, 150);
+        assert!(screen.app.calibration.is_none() && !screen.app.playing);
+        assert_eq!(screen.app.clock.t, 20.);
     }
 }

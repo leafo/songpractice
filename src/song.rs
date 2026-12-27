@@ -260,6 +260,31 @@ impl Song {
         }
         Ok(s)
     }
+    // Beats without any music, for calibrating the audio delay.
+    pub fn metronome(beat: f64, count: usize) -> Self {
+        let grid: Vec<_> = (0..count).map(|i| i as f64 * beat).collect();
+        Self {
+            path: PathBuf::new(),
+            version: 1,
+            title: String::new(),
+            artist: String::new(),
+            audio: PathBuf::new(),
+            key: "C".into(),
+            capo: 0,
+            duration: count as f64 * beat,
+            beats_per_bar: 4,
+            beat_unit: quarter_note(),
+            shapes: [("N.C.".into(), "xxxxxx".into())].into(),
+            sections: vec![(1, String::new())],
+            chords: vec![(1, 1, "N.C.".into())],
+            beats: grid.chunks(4).map(<[f64]>::to_vec).collect(),
+            lyrics: vec![],
+            notes: vec![],
+            instrumentals: vec![],
+            grid,
+            timeline: OnceLock::new(),
+        }
+    }
     // Built on first use, for charts opened in Practice or rendered to video.
     // The song's lyrics and notes must not change after this is called.
     pub fn timeline(&self) -> &Timeline {

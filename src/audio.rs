@@ -8,7 +8,11 @@ use std::{
     ffi::c_void,
     path::Path,
     process::Command,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 pub const RATE: usize = 44100;
@@ -211,6 +215,8 @@ pub struct Clock {
 }
 pub struct Audio {
     levels: Arc<Mutex<Levels>>,
+    // Milliseconds from queueing sound to hearing it.
+    delay: Arc<AtomicUsize>,
     tx: mpsc::Sender<(u64, Option<Play>)>,
     rx: mpsc::Receiver<(u64, Result<Clock>)>,
     id: u64,
@@ -220,6 +226,7 @@ impl Audio {
     pub fn disconnected() -> Self {
         Self {
             levels: Arc::default(),
+            delay: Arc::default(),
             tx: mpsc::channel().0,
             rx: mpsc::channel().1,
             id: 0,
@@ -231,12 +238,22 @@ impl Audio {
         let (status, rx) = mpsc::channel();
         let levels = Arc::new(Mutex::new(Mixer::default().levels()));
         let worker_levels = levels.clone();
+        let delay = Arc::new(AtomicUsize::new(0));
+        let worker_delay = delay.clone();
         std::thread::spawn(move || {
             let mut cached = None;
             let mut next = cmd.recv();
             while let Ok((id, opt)) = next {
                 if let Some(play) = opt {
-                    match stream(&play, &mut cached, &cmd, &status, id, &worker_levels) {
+                    match stream(
+                        &play,
+                        &mut cached,
+                        &cmd,
+                        &status,
+                        id,
+                        &worker_levels,
+                        &worker_delay,
+                    ) {
                         Ok(Some(msg)) => {
                             next = Ok(msg);
                             continue;
@@ -255,10 +272,14 @@ impl Audio {
             rx,
             id: 0,
             levels,
+            delay,
         }
     }
     pub fn set_levels(&self, levels: Levels) {
         *self.levels.lock().unwrap() = levels;
+    }
+    pub fn set_delay(&self, milliseconds: usize) {
+        self.delay.store(milliseconds, Ordering::Relaxed);
     }
     pub fn send(&mut self, p: Option<Play>) {
         self.id += 1;
@@ -433,6 +454,7 @@ fn stream(
     status: &mpsc::Sender<(u64, Result<Clock>)>,
     id: u64,
     levels: &Mutex<Levels>,
+    delay: &AtomicUsize,
 ) -> Result<Option<Msg>> {
     let mut previous = *levels.lock().unwrap();
     if previous.recording > 0. {
@@ -464,6 +486,8 @@ fn stream(
     let mut running = false;
     let mut position = Position::default();
     let mut updated = Instant::now();
+    // When the last sound left the queue. It is still to be heard after the delay.
+    let mut drained = None;
     loop {
         let mut backing = Backing::new(&p.song, start, end, rate, p.semitones);
         let len = frames(end - start).max(1);
@@ -490,8 +514,14 @@ fn stream(
                     .advance(sent - queued, (now - updated).as_secs_f64())
                     .min(sent);
                 updated = now;
+                if produced == len && queued == 0 {
+                    drained.get_or_insert(now);
+                }
+                let delay = Duration::from_millis(delay.load(Ordering::Relaxed) as u64)
+                    .saturating_sub(drained.map_or(Duration::ZERO, |at| now - at));
+                let elapsed = elapsed.saturating_sub((delay.as_secs_f64() * RATE as f64) as usize);
                 let played = elapsed.saturating_sub(intro.len() / 2);
-                let done = produced == len && queued == 0;
+                let done = drained.is_some() && delay.is_zero();
                 let t = if done {
                     end
                 } else if let Some((a, b)) = p.repeat
@@ -693,6 +723,54 @@ mod tests {
             assert!(hz.abs_diff(expected) < 3, "{speed} {shift}: {hz}");
         }
     }
+    // SDL works in one thread at a time, so this runs as part of the transport test.
+    fn check_delay(audio: &mut Audio, song: &Arc<Song>) {
+        audio.set_levels(Levels {
+            recording: 0.,
+            ..Mixer::default().levels()
+        });
+        // Returns the time to reach a point near the end, and then the end.
+        let mut run = |delay| {
+            audio.set_delay(delay);
+            audio.send(Some(Play {
+                song: song.clone(),
+                start: song.duration - 1.,
+                speed: 1.,
+                semitones: 0,
+                count: false,
+                repeat: None,
+            }));
+            let began = Instant::now();
+            let (mut near, mut last) = (None, 0.);
+            while began.elapsed() < Duration::from_secs(5) {
+                if let Some(clock) = audio.poll() {
+                    let clock = clock.unwrap();
+                    assert!(clock.t >= last, "{} after {last}", clock.t);
+                    if clock.t >= song.duration - 0.3 {
+                        near.get_or_insert(began.elapsed().as_secs_f64());
+                    }
+                    if clock.done {
+                        assert!(last > song.duration - 0.06, "{last}");
+                        return (near.unwrap(), began.elapsed().as_secs_f64());
+                    }
+                    last = clock.t;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            panic!("playback timeout");
+        };
+        let (plain, delayed) = (run(0), run(200));
+        assert!(
+            (delayed.0 - plain.0 - 0.2).abs() < 0.05,
+            "{plain:?} {delayed:?}"
+        );
+        assert!(
+            (delayed.1 - plain.1 - 0.2).abs() < 0.05,
+            "{plain:?} {delayed:?}"
+        );
+        audio.set_delay(0);
+    }
+
     #[test]
     #[ignore = "requires FFmpeg and SDL_AUDIODRIVER=dummy"]
     fn transport() {
@@ -765,5 +843,22 @@ mod tests {
         p.start = song.duration - 0.4;
         audio.send(Some(p));
         wait(&audio, &|c| c.done);
+        check_delay(&mut audio, &song);
+        // The calibration metronome has no recording, and it loops.
+        let beats = Arc::new(Song::metronome(0.25, 4));
+        audio.set_levels(Levels {
+            metronome: 1.,
+            ..Levels::default()
+        });
+        audio.send(Some(Play {
+            repeat: Some((0., beats.duration)),
+            song: beats,
+            start: 0.,
+            speed: 1.,
+            semitones: 0,
+            count: false,
+        }));
+        wait(&audio, &|c| c.t > 0.8);
+        wait(&audio, &|c| c.t < 0.2);
     }
 }

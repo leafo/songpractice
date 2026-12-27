@@ -1,5 +1,6 @@
 use super::{App, time};
 use crate::{
+    settings::MAX_AUDIO_DELAY,
     song::Song,
     view::{self, BG, GOLD, GREY, GRID, MINT, WHITE},
 };
@@ -300,17 +301,18 @@ fn menu_item(ui: &mut Ui, text: &str, key: &str, enabled: bool) -> bool {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Stepper {
+pub enum Stepper {
     Speed,
     TextSize,
     Zoom,
+    AudioDelay,
     Capo,
     Transpose,
     Bar { looping: bool },
 }
 
 impl Stepper {
-    fn show<N: emath::Numeric + Ord + Send + Sync + Default>(
+    pub fn show<N: emath::Numeric + Ord + Send + Sync + Default>(
         self,
         ui: &mut Ui,
         value: &mut N,
@@ -321,6 +323,7 @@ impl Stepper {
             Self::Speed => (126., HEIGHT, 34., 5),
             Self::TextSize => (126., HEIGHT, 34., 10),
             Self::Zoom => (116., 32., 29., 20),
+            Self::AudioDelay => (116., 32., 29., 5),
             _ => (116., 32., 29., 1),
         };
         let size = vec2(width, height);
@@ -366,6 +369,11 @@ impl Stepper {
                         input = input
                             .custom_formatter(|v, _| format!("{v:.0}%"))
                             .custom_parser(|text| text.trim_end_matches('%').parse().ok());
+                    }
+                    if self == Self::AudioDelay {
+                        input = input
+                            .custom_formatter(|v, _| format!("{v:.0} ms"))
+                            .custom_parser(|text| text.trim_end_matches("ms").trim().parse().ok());
                     }
                     if self == Self::Speed {
                         ui.style_mut().explanation_tooltips = false;
@@ -940,6 +948,22 @@ impl App {
                             self.zoom = zoom as f32 / 100.;
                         });
                     });
+                    ui.horizontal(|ui| {
+                        ui.add_space(10.);
+                        ui.label(RichText::new("Audio delay").color(WHITE))
+                            .on_hover_text(
+                                "Raise this if the metronome clicks after the beat flashes",
+                            );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let delay = &mut self.settings.current.audio_delay;
+                            Stepper::AudioDelay.show(ui, delay, 0..=MAX_AUDIO_DELAY);
+                            self.audio.set_delay(*delay);
+                        });
+                    });
+                    if menu_item(ui, "Calibrate audio delay", "", true) {
+                        self.start_calibration();
+                        ui.close();
+                    }
                 }
                 ui.separator();
                 self.key_tools(ui);

@@ -41,15 +41,13 @@ cargo run -- --check sample_songs/*.json
 SDL_AUDIODRIVER=dummy cargo test -- --include-ignored
 ```
 
-## Measuring playback
+## Matching the display to the sound
 
-Run with `--timing` to print a report in the terminal each time playback stops.
-It lists late frames and uneven scrolling steps, with the time spent on each, how
-far the audio was ahead of the screen and the amount of new text sent to the GPU.
-
-```sh
-cargo run --release -- --timing
-```
+Some audio devices play sound noticeably late, such as Bluetooth speakers and the
+Chromebook Linux environment. Choose **Calibrate audio delay** in the ••• menu and
+tap along to measure the delay, or set **Audio delay** there by hand. Calibrate
+again after switching between speakers and Bluetooth. The setting is saved in `~/.config/songpractice/settings.json`. It doesn't change the
+sound or video exports.
 
 ## Hotkeys
 
@@ -74,3 +72,7 @@ cargo run --release -- --timing
 | F1 | Toggle the help screen |
 | F2 | Toggle the mixer |
 | F3 | Toggle practice aids |
+
+## Debug flags
+
+* `--timing` to print a report in the terminal each time playback stops to help with diagnosing frame timing issues on lower spec devices
