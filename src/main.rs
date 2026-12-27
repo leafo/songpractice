@@ -988,6 +988,28 @@ mod tests {
     }
 
     #[test]
+    fn adjusting_a_muted_slider_enables_only_that_channel() {
+        let mut screen = Screen::new(vec2(960., 680.));
+        screen.key(Key::F2);
+        let row = screen.find("Synth chords").unwrap();
+        let start = row.left_center() + vec2(210., 0.);
+        screen.click(start);
+        assert!(screen.app.mix.chords.enabled);
+        screen.click(row.center());
+        screen.frame(pointer_events(start, true));
+        assert!(!screen.app.mix.chords.enabled);
+        let end = start - vec2(36., 0.);
+        screen.frame(vec![Event::PointerMoved(end)]);
+        let levels = screen.app.mix.levels();
+        assert!(levels.chords > 0. && levels.chords < 1.);
+        assert_eq!(levels.recording, 1.);
+        assert_eq!(levels.melody, 0.);
+        assert_eq!(levels.metronome, 0.);
+        screen.frame(pointer_events(end, false));
+        assert!(screen.app.mix.chords.enabled);
+    }
+
+    #[test]
     fn sound_menu_changes_the_mix_while_shortcuts_keep_working() {
         let mut screen = Screen::new(vec2(960., 680.));
         screen.key(Key::F2);

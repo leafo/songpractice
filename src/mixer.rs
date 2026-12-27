@@ -45,12 +45,15 @@ impl Channel {
             };
             ui.visuals_mut().selection.bg_fill = fill;
             ui.spacing_mut().slider_width = 164.;
-            ui.add(
+            let slider = ui.add(
                 Slider::new(&mut self.volume, 0..=100)
                     .show_value(false)
                     .handle_shape(style::HandleShape::Circle)
                     .trailing_fill(true),
             );
+            if slider.changed() && self.volume > 0 {
+                self.enabled = true;
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(RichText::new(format!("{}%", self.volume)).color(color));
             });
