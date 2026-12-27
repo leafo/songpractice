@@ -1,0 +1,52 @@
+name: Debian package
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    # The package runs on this Debian release and newer.
+    container: rust:1-bookworm
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag matches the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        run: grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends dpkg-dev libsdl2-dev librubberband-dev
+          cargo install cargo-deb --version 3.8.0 --locked
+      - name: Build the package
+        run: cargo deb --locked --output dist/
+      - name: Install the package and check the sample song
+        run: |
+          apt-get install -y ./dist/*.deb
+          songpractice --check sample_songs/*.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: songpractice-deb-arm64
+          path: dist/*.deb
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: songpractice-deb-arm64
+          path: dist
+      - run: gh release create "$GITHUB_REF_NAME" dist/*.deb --verify-tag --title "$GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

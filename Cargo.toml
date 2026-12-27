@@ -2,6 +2,7 @@
 name = "songpractice"
 version = "0.1.0"
 edition = "2024"
+description = "Practice guitar with synced chords, lyrics and vocal notes"
 
 [dependencies]
 eframe = { version = "0.36.1", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
@@ -12,3 +13,18 @@ anyhow = "1"
 
 [profile.dev]
 debug = 0
+
+[package.metadata.deb]
+maintainer = "leafo"
+section = "sound"
+extended-description = "Shows chords, lyrics and vocal notes in sync with a recording, with a static chord sheet for performing."
+# $auto finds the linked libraries. The window and OpenGL libraries are loaded at
+# runtime, so they are listed here.
+depends = "$auto, ffmpeg, libegl1, libgl1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0"
+assets = [
+    ["target/release/songpractice", "usr/bin/", "755"],
+    ["assets/songpractice.desktop", "usr/share/applications/", "644"],
+    ["assets/icon.png", "usr/share/icons/hicolor/64x64/apps/songpractice.png", "644"],
+    ["assets/icon@2x.png", "usr/share/icons/hicolor/128x128/apps/songpractice.png", "644"],
+    ["assets/icon.svg", "usr/share/icons/hicolor/scalable/apps/songpractice.svg", "644"],
+]

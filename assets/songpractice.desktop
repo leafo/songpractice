@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Song Practice
+Comment=Practice guitar with synced chords and lyrics
+Exec=sh -c "cd && exec songpractice"
+Icon=songpractice
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+StartupWMClass=songpractice

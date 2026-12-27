@@ -77,6 +77,8 @@ fn main() -> Result<()> {
     };
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
+            // Matches the window to assets/songpractice.desktop.
+            .with_app_id("songpractice")
             // Rendered from assets/icon.svg.
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!(
                 "../assets/icon.png"

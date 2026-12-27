@@ -16,6 +16,24 @@ Video exports use the current key, capo, practice aids, and mixer channels,
 including the count-in. Exports always play at normal speed and ignore master
 volume and mute.
 
+## Installing on a Chromebook
+
+Releases include an arm64 package for the Chromebook Linux environment, running
+Debian 12 (bookworm) or newer. Download the `.deb` in the Linux environment and
+install it:
+
+```sh
+sudo apt update
+sudo apt install ./songpractice_*_arm64.deb
+```
+
+Put your charts and recordings in `~/songs`, then open Song Practice from the
+launcher. Video exports are saved to `~/exports`.
+
+Pushing a tag such as `v0.1.0` builds the package and publishes the release. The
+tag must match the version in `Cargo.toml`. To build a package without a release,
+run the "Debian package" workflow by hand and download its artifact.
+
 ## Checking charts and playback
 
 ```sh

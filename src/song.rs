@@ -260,7 +260,8 @@ impl Song {
         }
         Ok(s)
     }
-    // Build only for charts opened in Practice or rendered to video.
+    // Built on first use, for charts opened in Practice or rendered to video.
+    // The song's lyrics and notes must not change after this is called.
     pub fn timeline(&self) -> &Timeline {
         self.timeline.get_or_init(|| Box::new(Timeline::new(self)))
     }
