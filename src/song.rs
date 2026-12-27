@@ -3,6 +3,7 @@ use serde::Deserialize;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 #[derive(Deserialize)]
@@ -49,13 +50,84 @@ pub struct Instrumental {
     pub notes: Vec<TimedNote>,
 }
 
-impl Instrumental {
-    pub fn end(&self) -> f64 {
-        self.notes.iter().map(|n| n.1).fold(0., f64::max)
-    }
+// Starts are sorted but releases can overlap. The running maximum lets us
+// skip a finished prefix without losing long notes or overlapping vocals.
+pub fn release_index(ends: impl Iterator<Item = f64>) -> Vec<f64> {
+    let mut latest = 0.0_f64;
+    ends.map(|end| {
+        latest = latest.max(end);
+        latest
+    })
+    .collect()
+}
 
-    pub fn active(&self, t: f64) -> bool {
-        self.notes[0].0 <= t && t < self.end()
+pub struct PitchRows {
+    pub pitches: Vec<u8>,
+    pub offsets: [f32; 128],
+}
+
+impl PitchRows {
+    fn new(present: &[bool; 128]) -> Self {
+        let pitches: Vec<_> = (0..128u8).filter(|&m| present[m as usize]).collect();
+        let mut offsets = [0.; 128];
+        // Keep adjacent pitches legible while preserving larger intervals.
+        if pitches.len() > 1 {
+            let low = pitches[0];
+            let high = pitches[pitches.len() - 1];
+            for (rank, &m) in pitches.iter().rev().enumerate() {
+                offsets[m as usize] = 0.6 * rank as f32 / (pitches.len() - 1) as f32
+                    + 0.4 * f32::from(high - m) / f32::from(high - low);
+            }
+        }
+        Self { pitches, offsets }
+    }
+}
+
+pub struct Timeline {
+    pub all_rows: PitchRows,
+    pub instrumental_rows: PitchRows,
+    pub two_lanes: bool,
+    pub lead_overlaps_lyrics: bool,
+    pub lyric_ends: Vec<f64>,
+    pub note_ends: Vec<f64>,
+    pub instrumental_ends: Vec<Vec<f64>>,
+}
+
+impl Timeline {
+    fn new(song: &Song) -> Self {
+        let mut present = [false; 128];
+        for &(_, _, pitch) in song.instrumental_notes() {
+            present[pitch as usize] = true;
+        }
+        let instrumental_rows = PitchRows::new(&present);
+        for &(_, _, pitch) in &song.notes {
+            present[pitch as usize] = true;
+        }
+        let lyric_ends = release_index(song.lyrics.iter().map(Line::end));
+        let instrumental_ends: Vec<_> = song
+            .instrumentals
+            .iter()
+            .map(|part| release_index(part.notes.iter().map(|n| n.1)))
+            .collect();
+        let lead_overlaps_lyrics =
+            song.instrumentals
+                .iter()
+                .zip(&instrumental_ends)
+                .any(|(part, ends)| {
+                    let first = lyric_ends.partition_point(|&end| end <= part.notes[0].0);
+                    song.lyrics
+                        .get(first)
+                        .is_some_and(|line| line.times[0] < *ends.last().unwrap())
+                });
+        Self {
+            all_rows: PitchRows::new(&present),
+            instrumental_rows,
+            two_lanes: song.lyrics.iter().any(|l| l.lane == 1),
+            lead_overlaps_lyrics,
+            lyric_ends,
+            note_ends: release_index(song.notes.iter().map(|n| n.1)),
+            instrumental_ends,
+        }
     }
 }
 
@@ -98,6 +170,8 @@ pub struct Song {
     pub instrumentals: Vec<Instrumental>,
     #[serde(skip)]
     pub grid: Vec<f64>,
+    #[serde(skip)]
+    timeline: OnceLock<Box<Timeline>>,
 }
 impl Song {
     pub fn load(path: &Path) -> Result<Self> {
@@ -186,6 +260,19 @@ impl Song {
         }
         Ok(s)
     }
+    // Build only for charts opened in Practice or rendered to video.
+    pub fn timeline(&self) -> &Timeline {
+        self.timeline.get_or_init(|| Box::new(Timeline::new(self)))
+    }
+
+    pub fn active_instrumental(&self, t: f64) -> Option<&Instrumental> {
+        self.instrumentals
+            .iter()
+            .zip(&self.timeline().instrumental_ends)
+            .find(|(part, ends)| part.notes[0].0 <= t && t < *ends.last().unwrap())
+            .map(|(part, _)| part)
+    }
+
     pub fn instrumental_notes(&self) -> impl Iterator<Item = &TimedNote> {
         self.instrumentals.iter().flat_map(|part| &part.notes)
     }
@@ -301,16 +388,48 @@ mod tests {
     }
 
     #[test]
+    fn timeline_keeps_sustained_notes_and_separate_instrumental_rows() {
+        let mut song = Song::load(Path::new("sample_songs/old-dan-tucker.json")).unwrap();
+        song.notes = vec![(0., 4., 60), (1., 2., 64), (3., 6., 60)];
+        song.lyrics = vec![
+            Line {
+                words: vec!["one".into()],
+                times: vec![1., 4.],
+                lane: 0,
+            },
+            Line {
+                words: vec!["two".into()],
+                times: vec![2., 3.],
+                lane: 1,
+            },
+        ];
+        song.instrumentals = vec![Instrumental {
+            name: "Lead".into(),
+            notes: vec![(3.5, 5., 67), (4., 4.25, 72)],
+        }];
+        let data = song.timeline();
+        assert!(std::ptr::eq(data, song.timeline()));
+        assert_eq!(data.note_ends, [4., 4., 6.]);
+        assert_eq!(data.lyric_ends, [4., 4.]);
+        assert_eq!(data.instrumental_rows.pitches, [67, 72]);
+        assert_eq!(data.all_rows.pitches, [60, 64, 67, 72]);
+        assert!(data.lead_overlaps_lyrics && data.two_lanes);
+        assert!(song.active_instrumental(4.5).is_some());
+    }
+
+    #[test]
     fn instrumental_spans_rests_and_checks_note_bounds() {
         let part = Instrumental {
             name: "Lead".into(),
             notes: vec![(1., 1.5, 60), (2., 3., 62)],
         };
-        assert!(!part.active(0.99));
-        assert!(part.active(1.) && part.active(1.75));
-        assert!(!part.active(3.));
         assert!(validate_notes(&part.notes, 3.).is_ok());
         assert!(validate_notes(&part.notes, 2.99).is_err());
+        let mut song = Song::load(Path::new("sample_songs/old-dan-tucker.json")).unwrap();
+        song.instrumentals = vec![part];
+        assert!(song.active_instrumental(0.99).is_none());
+        assert!(song.active_instrumental(1.).is_some() && song.active_instrumental(1.75).is_some());
+        assert!(song.active_instrumental(3.).is_none());
         assert!(validate_notes(&[(0., 1., 128)], 3.).is_err());
         assert!(validate_notes(&[(1., 2., 60), (0., 1., 60)], 3.).is_err());
     }

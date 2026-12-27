@@ -190,17 +190,10 @@ struct LyricDisplay<'a> {
     promotion: f32,
 }
 
-fn lyric_display(lines: &[Line], t: f64) -> LyricDisplay<'_> {
-    // Releases can be out of order when a short phrase fits inside another.
-    let index = lines
-        .iter()
-        .position(|line| line.end() > t)
-        .unwrap_or(lines.len());
+fn lyric_display<'a>(lines: &'a [Line], ends: &[f64], t: f64) -> LyricDisplay<'a> {
+    let index = ends.partition_point(|&end| end <= t);
     let first = lines.get(index);
-    let previous_end = lines[..index]
-        .iter()
-        .map(Line::end)
-        .fold(f64::NEG_INFINITY, f64::max);
+    let previous_end = ends[..index].last().copied().unwrap_or(f64::NEG_INFINITY);
     let Some(line) =
         first.filter(|line| line.times[0] - t < 4.5 || line.times[0] - previous_end < 8.)
     else {
@@ -333,14 +326,14 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
     let px = BEAT_WIDTH * zoom;
     let pos = |k: f64| HEAD + (k - q) as f32 * px;
     let at = |a: f64| pos(s.beat(a));
-    let chord_at = |time| {
-        let beat = s.beat(time).max(0.);
+    let chord_at = |beat: f64| {
+        let beat = beat.max(0.);
         s.chords
             .partition_point(|&(bar, k, _)| ((bar - 1) * s.beats_per_bar + k - 1) as f64 <= beat)
             - 1
     };
-    let j = chord_at(t);
-    let boundary = repeat.map(|(start, end)| (chord_at(start), end));
+    let j = chord_at(s.beat(t));
+    let boundary = repeat.map(|(start, end)| (chord_at(s.beat(start)), end));
     let return_next =
         boundary.filter(|&(_, end)| j + 1 == s.chords.len() || s.chord(j + 1) >= s.beat(end));
     // Filter the header and timeline together so the grid cannot give away a chord.
@@ -441,42 +434,24 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
         );
     }
     v.fill(v.rect(0., 158., 1280., 397.), 0., PANEL);
-    let notes: &[_] = if aids.hide_vocal_cues { &[] } else { &s.notes };
-    let timed_lyrics: &[_] = if aids.hide_vocal_cues || aids.hide_lyrics {
-        &[]
+    let timeline = s.timeline();
+    let show_lyrics = !aids.hide_vocal_cues && !aids.hide_lyrics;
+    let two_lanes = show_lyrics && timeline.two_lanes;
+    let rows = if aids.hide_vocal_cues {
+        &timeline.instrumental_rows
     } else {
-        &s.lyrics
+        &timeline.all_rows
     };
-    let two_lanes = timed_lyrics.iter().any(|l| l.lane == 1);
-    let mut pitches: Vec<_> = notes
-        .iter()
-        .chain(s.instrumental_notes())
-        .map(|n| n.2)
-        .collect();
-    pitches.sort_unstable();
-    pitches.dedup();
-    let lo = *pitches.first().unwrap_or(&48) as f32;
-    let hi = *pitches.last().unwrap_or(&60) as f32;
     // Reserve a third text row only for charts with simultaneous lyrics and lead.
-    let shared = s.instrumentals.iter().any(|part| {
-        let end = part.end();
-        timed_lyrics
-            .iter()
-            .any(|line| line.times[0] < end && line.end() > part.notes[0].0)
-    });
+    let shared = show_lyrics && timeline.lead_overlaps_lyrics;
     let label_y = match (shared, two_lanes) {
         (true, true) => 475.,
         (true, false) => 495.,
         _ => 523.,
     };
     let pitch_height = f32::min(188., label_y - 318.);
-    let py = |m: u8| {
-        let rank = pitches.len() - pitches.partition_point(|&n| n <= m);
-        let steps = (pitches.len() - 1).max(1) as f32;
-        289. + pitch_height
-            * (0.6 * rank as f32 / steps + 0.4 * (hi - m as f32) / (hi - lo).max(1.))
-    };
-    for &m in &pitches {
+    let py = |m: u8| 289. + pitch_height * rows.offsets[m as usize];
+    for &m in &rows.pitches {
         v.line((66., py(m)), (1280., py(m)), 1., GRID)
     }
     let meter = s.beats_per_bar;
@@ -508,7 +483,8 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             v.p.circle_filled(v.pt(x + 10., 249.), 2. * v.k, GREY);
         }
     }
-    for (i, (_, _, name)) in chords.iter().enumerate() {
+    let first_chord = chord_at(q - f64::from(HEAD / px));
+    for (i, (_, _, name)) in chords.iter().enumerate().skip(first_chord) {
         let a = pos(s.chord(i));
         if a > 1280. {
             break;
@@ -556,10 +532,25 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             },
         );
     };
-    for note in notes {
-        draw_note(note, BLUE);
+    // Allow one pixel for rounding when converting the lyric margins back to time.
+    const LEFT: f32 = -300.;
+    const RIGHT: f32 = 1500.;
+    let from = s.time(q + f64::from((LEFT - HEAD - 1.) / px));
+    let to = s.time(q + f64::from((RIGHT - HEAD + 1.) / px));
+    let visible_notes = |ends: &[f64], notes: &[crate::song::TimedNote]| {
+        ends.partition_point(|&end| end < from)..notes.partition_point(|n| n.0 <= to)
+    };
+    if !aids.hide_vocal_cues {
+        for note in &s.notes[visible_notes(&timeline.note_ends, &s.notes)] {
+            draw_note(note, BLUE);
+        }
     }
-    for note @ &(a, z, m) in s.instrumental_notes() {
+    for note @ &(a, z, m) in s
+        .instrumentals
+        .iter()
+        .zip(&timeline.instrumental_ends)
+        .flat_map(|(part, ends)| &part.notes[visible_notes(ends, &part.notes)])
+    {
         draw_note(note, LAVENDER);
         let center = (at(a) + at(z)) * 0.5;
         if !(-30. ..=1310.).contains(&center) {
@@ -583,8 +574,14 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
         );
     }
     let mut right = [-10000.; 2];
+    let timed_lyrics = if show_lyrics {
+        let first = timeline.lyric_ends.partition_point(|&end| end < from);
+        &s.lyrics[first..s.lyrics.partition_point(|line| line.times[0] <= to)]
+    } else {
+        &[]
+    };
     for line in timed_lyrics {
-        if at(line.end()) < -300. || at(line.times[0]) > 1500. {
+        if at(line.end()) < LEFT || at(line.times[0]) > RIGHT {
             continue;
         }
         let y = if line.lane == 1 {
@@ -619,7 +616,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
     );
     v.fill(v.rect(0., 158., 65., 397.), 0., BG);
     v.txt(10., 249., left, "BAR", 14., GREY);
-    for &m in &pitches {
+    for &m in &rows.pitches {
         let pitch = i16::from(m) + i16::from(guitar.semitones);
         let n = crate::guitar::pitch_name(pitch, &guitar.sounding_key);
         v.txt(
@@ -711,21 +708,21 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
         );
         return;
     }
-    let display = lyric_display(if aids.hide_lyrics { &[] } else { &s.lyrics }, t);
+    let display = if aids.hide_lyrics {
+        lyric_display(&[], &[], t)
+    } else {
+        lyric_display(&s.lyrics, &timeline.lyric_ends, t)
+    };
     // Cue the next lead as it enters the timeline during a vocal rest.
-    let instrumental = s
-        .instrumentals
-        .iter()
-        .find(|part| part.active(t))
-        .or_else(|| {
-            if display.primary.is_some() {
-                return None;
-            }
-            s.instrumentals
-                .iter()
-                .filter(|part| part.notes[0].0 > t && at(part.notes[0].0) <= 1280.)
-                .min_by(|a, b| a.notes[0].0.total_cmp(&b.notes[0].0))
-        });
+    let instrumental = s.active_instrumental(t).or_else(|| {
+        if display.primary.is_some() {
+            return None;
+        }
+        s.instrumentals
+            .iter()
+            .filter(|part| part.notes[0].0 > t && at(part.notes[0].0) <= 1280.)
+            .min_by(|a, b| a.notes[0].0.total_cmp(&b.notes[0].0))
+    });
     if let Some(part) = instrumental {
         if display.primary.is_none() {
             v.txt(640., 615., mid, &part.name, 40., LAVENDER);
@@ -795,6 +792,11 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn lyric_display(lines: &[Line], t: f64) -> LyricDisplay<'_> {
+        let ends = crate::song::release_index(lines.iter().map(Line::end));
+        super::lyric_display(lines, &ends, t)
+    }
 
     #[test]
     fn visual_metronome_tracks_count_in_and_chart_beats() {
