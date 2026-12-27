@@ -41,6 +41,16 @@ cargo run -- --check sample_songs/*.json
 SDL_AUDIODRIVER=dummy cargo test -- --include-ignored
 ```
 
+## Measuring playback
+
+Run with `--timing` to print a report in the terminal each time playback stops.
+It lists late frames and jumps in the playback position, with the time spent on
+each and the amount of new text sent to the GPU.
+
+```sh
+cargo run --release -- --timing
+```
+
 ## Hotkeys
 
 | Key | Action |

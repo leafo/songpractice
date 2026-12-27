@@ -733,7 +733,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
     if aids.hide_lyrics {
         return;
     }
-    let draw_line = |l: &Line, y: f32, size: f32, upcoming: Color32| {
+    let draw_line = |l: &Line, y: f32, size: f32, scale: f32, upcoming: Color32| {
         let mut job = egui::text::LayoutJob::default();
         for (i, w) in l.words.iter().enumerate() {
             let col = if t < l.times[i] {
@@ -750,17 +750,27 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             );
         }
         let g = v.p.layout_job(job);
-        v.p.galley(v.pt(640., y) - g.size() * 0.5, g, WHITE);
+        let center = v.pt(640., y);
+        let mut text = epaint::TextShape::new(center - g.size() * 0.5, g, WHITE);
+        if scale != 1. {
+            text.transform(emath::TSTransform::new(
+                center.to_vec2() * (1. - scale),
+                scale,
+            ));
+        }
+        v.p.add(text);
     };
     if let Some(line) = display.primary {
         let k = display.promotion;
-        draw_line(line, 617. + 59. * k, 48. - 6. * k, WHITE);
+        // Scale the finished text while it grows. A new font size in every frame
+        // would add every letter to the font texture again.
+        draw_line(line, 617. + 59. * k, 48., 1. - k / 8., WHITE);
         if let Some(second) = display.secondary {
-            draw_line(second, 676., 42., WHITE);
+            draw_line(second, 676., 42., 1., WHITE);
         } else if let Some(next) = display.preview {
             // Keep the pickup in place when its first word lights up.
             if next.times[0] < line.end() {
-                draw_line(next, 676., 42., GREY);
+                draw_line(next, 676., 42., 1., GREY);
             } else {
                 v.txt(640., 682., mid, &next.words.join(" "), 25., GREY)
             }

@@ -5,6 +5,7 @@ mod mixer;
 mod sheet;
 mod song;
 mod synth;
+mod timing;
 mod toolbar;
 mod view;
 use anyhow::{Context as _, Result, ensure};
@@ -41,7 +42,11 @@ fn check_song(path: &Path) -> Result<()> {
     Ok(())
 }
 fn main() -> Result<()> {
-    let args = std::env::args().collect::<Vec<_>>();
+    let mut args = std::env::args().collect::<Vec<_>>();
+    let timing = args.iter().position(|a| a == "--timing");
+    if let Some(i) = timing {
+        args.remove(i);
+    }
     if args.get(1).is_some_and(|a| a == "--check") {
         ensure!(
             args.len() >= 3,
@@ -55,7 +60,7 @@ fn main() -> Result<()> {
     if args.len() > 1 && args[1] != "--library" {
         ensure!(
             matches!(args[1].as_str(), "--export" | "--snapshot") && (4..=5).contains(&args.len()),
-            "Usage: songpractice [--library DIR | --check SONG.json … | --export SONG.json OUTPUT.mp4 [length] | --snapshot SONG.json OUTPUT.png [position]]"
+            "Usage: songpractice [--timing] [--library DIR | --check SONG.json … | --export SONG.json OUTPUT.mp4 [length] | --snapshot SONG.json OUTPUT.png [position]]"
         );
         return export::render(
             Arc::new(Song::load(args[2].as_ref()).with_context(|| args[2].clone())?),
@@ -64,8 +69,11 @@ fn main() -> Result<()> {
             args[1] == "--snapshot",
         );
     }
-    let app = if args.len() > 1 {
-        ensure!(args.len() == 3, "Usage: songpractice --library DIR");
+    let mut app = if args.len() > 1 {
+        ensure!(
+            args.len() == 3,
+            "Usage: songpractice [--timing] --library DIR"
+        );
         App::from_dir(Path::new(&args[2]))?
     } else {
         let root = if Path::new("songs").is_dir() || Path::new("sample_songs").is_dir() {
@@ -75,6 +83,7 @@ fn main() -> Result<()> {
         };
         App::from_default_library(root)?
     };
+    app.timing = timing.map(|_| timing::Timing::default());
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             // Matches the window to assets/songpractice.desktop.
@@ -92,6 +101,9 @@ fn main() -> Result<()> {
         options,
         Box::new(move |cc| {
             view::setup(&cc.egui_ctx);
+            if let Some(timing) = &app.timing {
+                timing.watch(&cc.egui_ctx);
+            }
             Ok(Box::new(app))
         }),
     )
@@ -127,6 +139,7 @@ struct App {
     map_drag: Option<MapDrag>,
     export: Option<export::Job>,
     message: String,
+    timing: Option<timing::Timing>,
 }
 impl App {
     fn from_default_library(root: &Path) -> Result<Self> {
@@ -214,6 +227,7 @@ impl App {
             map_drag: None,
             export: None,
             message: String::new(),
+            timing: None,
         }
     }
     fn playback_loop(&self, start: f64) -> Option<(f64, f64)> {
@@ -239,6 +253,9 @@ impl App {
         };
         self.error.clear();
         self.playing = true;
+        if let Some(timing) = &mut self.timing {
+            timing.restart();
+        }
         self.audio.set_levels(self.levels());
         self.audio.send(Some(Play {
             song: s,
@@ -253,6 +270,7 @@ impl App {
         self.playing = false;
         self.clock.remaining = 0.;
         self.audio.send(None);
+        self.finish_timing();
     }
     fn play_pause(&mut self, ctrl: bool) {
         self.extra_count = false;
@@ -403,12 +421,15 @@ impl App {
     }
 }
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         if let Some(c) = self.audio.poll() {
             match c {
                 Ok(c) => {
                     self.clock = c;
-                    self.playing = !c.done
+                    self.playing = !c.done;
+                    if let Some(timing) = &mut self.timing {
+                        timing.audio_started();
+                    }
                 }
                 Err(e) => {
                     self.playing = false;
@@ -416,6 +437,14 @@ impl eframe::App for App {
                     self.clock.remaining = 0.
                 }
             }
+        }
+        if let Some(timing) = &mut self.timing {
+            timing.begin_frame(
+                ui.ctx(),
+                self.clock,
+                self.speed as f64 / 100.,
+                frame.info().cpu_usage,
+            );
         }
         if let Some(job) = &mut self.export {
             ui.ctx()
@@ -436,9 +465,24 @@ impl eframe::App for App {
             ui.ctx().request_repaint();
         }
         self.panel(ui);
+        if let Some(timing) = &mut self.timing {
+            timing.end_ui();
+        }
+        if !self.playing {
+            self.finish_timing();
+        }
+    }
+
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.finish_timing();
     }
 }
 impl App {
+    fn finish_timing(&mut self) {
+        if let Some(timing) = &mut self.timing {
+            timing.finish(&self.songs[self.index].title, self.speed);
+        }
+    }
     fn practice_view(&mut self, ui: &mut Ui, menu_open: bool) {
         let (r, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         let bounds = r.shrink2(vec2(0., r.height() * 0.22));
