@@ -2,6 +2,7 @@ mod audio;
 mod export;
 mod guitar;
 mod mixer;
+mod sheet;
 mod song;
 mod synth;
 mod toolbar;
@@ -107,6 +108,8 @@ struct App {
     audio: Audio,
     clock: Clock,
     playing: bool,
+    performing: bool,
+    sheet: sheet::Sheet,
     mix: Mixer,
     aids: view::PracticeAids,
     // Shift+Space can start a count-in while the count-in setting is off.
@@ -193,6 +196,8 @@ impl App {
             audio: Audio::new(),
             clock: Clock::default(),
             playing: false,
+            performing: false,
+            sheet: sheet::Sheet::default(),
             mix: Mixer::default(),
             aids: view::PracticeAids::default(),
             extra_count: false,
@@ -431,6 +436,49 @@ impl eframe::App for App {
     }
 }
 impl App {
+    fn practice_view(&mut self, ui: &mut Ui, menu_open: bool) {
+        let (r, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        let bounds = r.shrink2(vec2(0., r.height() * 0.22));
+        let res = ui
+            .interact(bounds, ui.id().with("timeline"), Sense::click_and_drag())
+            .on_hover_and_drag_cursor(if self.grid_drag.is_some() {
+                CursorIcon::Grabbing
+            } else {
+                CursorIcon::Grab
+            });
+        // A click outside an open menu only closes it.
+        if !(menu_open && res.clicked()) {
+            self.scrub(&res, true);
+        }
+        let s = &self.songs[self.index];
+        view::draw(
+            ui.painter(),
+            r,
+            s,
+            self.clock,
+            self.zoom,
+            view::Display {
+                guitar: &self.guitars[self.index],
+                motion: view::CountInMotion::Stationary,
+                repeat: self.playback_loop(self.clock.t),
+                aids: self.aids,
+            },
+        );
+    }
+    fn switch_view(&mut self, ctx: &Context) {
+        self.pause();
+        self.grid_drag = None;
+        self.map_drag = None;
+        self.resume = false;
+        self.performing = !self.performing;
+        Popup::close_all(ctx);
+        ctx.memory_mut(|m| {
+            m.stop_text_input();
+            m.move_focus(FocusDirection::None);
+        });
+        ctx.request_repaint();
+    }
+
     fn panel(&mut self, ui: &mut Ui) {
         let pressed = |key| {
             ui.input(|i| {
@@ -441,11 +489,15 @@ impl App {
                 })
             })
         };
+        if pressed(Key::Tab) && ui.input(|i| i.modifiers.is_none()) {
+            ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab));
+            self.switch_view(ui.ctx());
+        }
         let old_mix = self.mix;
         let menu_open = Popup::is_any_open(ui.ctx());
-        if pressed(Key::F3) {
+        if !self.performing && pressed(Key::F3) {
             Popup::toggle_id(ui.ctx(), Id::new(AIDS_MENU));
-        } else if pressed(Key::F2) {
+        } else if !self.performing && pressed(Key::F2) {
             Popup::toggle_id(ui.ctx(), Id::new(SOUND_MENU));
         } else if pressed(Key::F1) {
             Popup::toggle_id(ui.ctx(), Id::new(SHORTCUTS_MENU));
@@ -459,34 +511,22 @@ impl App {
         CentralPanel::default()
             .frame(Frame::new().fill(BG).inner_margin(12))
             .show(ui, |ui| {
-                let selected = self.toolbar(ui, menu_open);
-                let (r, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
-                let bounds = r.shrink2(vec2(0., r.height() * 0.22));
-                let res = ui
-                    .interact(bounds, ui.id().with("timeline"), Sense::click_and_drag())
-                    .on_hover_and_drag_cursor(if self.grid_drag.is_some() {
-                        CursorIcon::Grabbing
-                    } else {
-                        CursorIcon::Grab
-                    });
-                // A click outside an open menu only closes it.
-                if !(menu_open && res.clicked()) {
-                    self.scrub(&res, true);
+                let performing = self.performing;
+                let selected = if performing {
+                    self.perform_toolbar(ui)
+                } else {
+                    self.toolbar(ui, menu_open)
+                };
+                if performing {
+                    self.sheet.show(
+                        ui,
+                        self.index,
+                        &self.songs[self.index],
+                        &self.guitars[self.index],
+                    );
+                } else {
+                    self.practice_view(ui, menu_open);
                 }
-                let s = &self.songs[self.index];
-                view::draw(
-                    ui.painter(),
-                    r,
-                    s,
-                    self.clock,
-                    self.zoom,
-                    view::Display {
-                        guitar: &self.guitars[self.index],
-                        motion: view::CountInMotion::Stationary,
-                        repeat: self.playback_loop(self.clock.t),
-                        aids: self.aids,
-                    },
-                );
                 // Finish the old song's entire frame before switching the transport and view together.
                 if selected != self.index {
                     self.pause();
@@ -1046,6 +1086,75 @@ mod tests {
         screen.click(grid);
         assert!(screen.app.clock.t > 0.);
     }
+    #[test]
+    fn perform_turns_pages_and_keeps_practice_paused() {
+        let mut screen = Screen::new(vec2(960., 680.));
+        screen.app.start_loop();
+        screen.app.seek(2.);
+        screen.app.mix.metronome.enabled = true;
+        screen.app.aids.hide_chords = true;
+        screen.app.play(false);
+        screen.key(Key::Tab);
+        assert!(screen.app.performing && !screen.app.playing);
+        assert!(screen.find("INTRO").is_some());
+        assert!(screen.find("Play").is_none());
+        let first = screen.app.sheet.page_label();
+        screen.key(Key::Space);
+        let second = screen.app.sheet.page_label();
+        assert_ne!(first, second);
+        assert!(screen.find("INTRO").is_none());
+        screen.key(Key::PageUp);
+        assert_eq!(screen.app.sheet.page_label(), first);
+        screen.key(Key::PageDown);
+        assert_eq!(screen.app.sheet.page_label(), second);
+        let mut back = key_events(Key::Space);
+        for event in &mut back {
+            if let Event::Key { modifiers, .. } = event {
+                *modifiers = Modifiers::SHIFT;
+            }
+        }
+        screen.frame(back);
+        assert_eq!(screen.app.sheet.page_label(), first);
+        screen.key(Key::PageDown);
+        screen.key(Key::Home);
+        assert_eq!(screen.app.sheet.page_label(), first);
+        screen.key(Key::F2);
+        screen.key(Key::M);
+        screen.key(Key::L);
+        assert!(!screen.is_open(SOUND_MENU));
+        screen.key(Key::Tab);
+        assert!(!screen.app.performing && !screen.app.playing);
+        assert!(
+            screen.app.repeat && screen.app.mix.metronome.enabled && screen.app.aids.hide_chords
+        );
+        assert_eq!(screen.app.clock.t, 2.);
+        screen.key(Key::Space);
+        assert!(screen.app.playing);
+    }
+
+    #[test]
+    fn both_more_menus_switch_views_and_sheet_controls_are_independent() {
+        let mut screen = Screen::new(vec2(960., 680.));
+        let more = pos2(928., 32.);
+        screen.click(more);
+        screen.click_label("Perform");
+        assert!(screen.app.performing);
+        screen.click_label("Auto columns");
+        screen.click_label("1 column");
+        assert_eq!(screen.app.sheet.columns, 1);
+        screen.click_label("Diagrams");
+        assert!(!screen.app.sheet.diagrams);
+        screen.click_label("+");
+        assert_eq!(screen.app.sheet.size, 110);
+        assert_eq!(screen.app.speed, 100);
+        screen.click(more);
+        screen.click_label("+");
+        assert_eq!(screen.app.guitars[0].capo, 1);
+        screen.click_label("Practice");
+        assert!(!screen.app.performing);
+        assert!(screen.find("Play").is_some());
+    }
+
     #[test]
     fn shortcuts_open_from_the_keyboard_and_the_more_menu() {
         let mut screen = Screen::new(vec2(960., 680.));

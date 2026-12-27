@@ -8,6 +8,8 @@ Install FFmpeg and run `cargo run` from the repository root.
 
 The player loads `songs/` if it contains a JSON chart and falls back to `sample_songs/` otherwise. To choose another directory, run `cargo run -- --library <directory>`.
 
+Press **Tab** or choose **More → View → Perform** for a silent chord sheet. Read down each column, then across. Adjust text size, columns, and chord diagrams in the toolbar. Switching back to Practice leaves playback paused.
+
 Use **More → Capo** to change guitar shapes without changing the audio. The app remembers the fret per song until you quit. **Reset capo** restores the chart setting.
 
 **More → Export MP4** uses the current capo, practice aids, and mixer channels, including the count-in. Exports always play at normal speed and ignore master volume and mute.
@@ -27,10 +29,13 @@ SDL_AUDIODRIVER=dummy cargo test -- --include-ignored
 
 | Key | Action |
 | --- | --- |
-| Space | Play or pause |
+| Tab | Switch between Practice and Perform |
+| Space / Page Down | Next page in Perform |
+| Shift+Space / Page Up | Previous page in Perform |
+| Space | Play or pause in Practice |
 | Shift+Space | Play or pause, with the count-in setting reversed for this start |
 | Esc | Close the open menu or stop playback |
-| Home | Return to the start of the song |
+| Home | Return to the start of the song or sheet |
 | ← / → | Previous or next bar |
 | ↑ / ↓ | Raise or lower playback speed by 5 percentage points |
 | L | Toggle looping |

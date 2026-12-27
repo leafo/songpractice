@@ -18,7 +18,16 @@ const SECTION_NOW: Color32 = Color32::from_rgb(59, 83, 108);
 const HEIGHT: f32 = 40.;
 const GAP: f32 = 8.;
 const SPEEDS: [usize; 10] = [40, 50, 60, 70, 75, 80, 90, 100, 110, 125];
-const SHORTCUTS: [(&str, &str); 16] = [
+const PERFORM_KEYS: &[(&str, &str)] = &[
+    ("Tab", "Switch to Practice"),
+    ("Space / PgDn", "Next page"),
+    ("Shift + Space / PgUp", "Previous page"),
+    ("Home", "Top of sheet"),
+    ("F", "Fullscreen"),
+    ("F1", "This list"),
+];
+const SHORTCUTS: &[(&str, &str)] = &[
+    ("Tab", "Switch to Perform"),
     ("Space", "Play or pause"),
     ("Shift + Space", "Play, count-in reversed"),
     ("Ctrl + Space", "Play from the loop start"),
@@ -292,6 +301,7 @@ fn menu_item(ui: &mut Ui, text: &str, key: &str, enabled: bool) -> bool {
 #[derive(Clone, Copy, PartialEq)]
 enum Stepper {
     Speed,
+    TextSize,
     Zoom,
     Capo,
     Bar { looping: bool },
@@ -307,6 +317,7 @@ impl Stepper {
         let (min, max) = (*range.start(), *range.end());
         let (width, height, side, step) = match self {
             Self::Speed => (126., HEIGHT, 34., 5),
+            Self::TextSize => (126., HEIGHT, 34., 10),
             Self::Zoom => (116., 32., 29., 20),
             _ => (116., 32., 29., 1),
         };
@@ -349,7 +360,7 @@ impl Stepper {
                     let mut input = DragValue::new(&mut preview)
                         .range(range)
                         .update_while_editing(false);
-                    if matches!(self, Self::Speed | Self::Zoom) {
+                    if matches!(self, Self::Speed | Self::Zoom | Self::TextSize) {
                         input = input
                             .custom_formatter(|v, _| format!("{v:.0}%"))
                             .custom_parser(|text| text.trim_end_matches('%').parse().ok());
@@ -411,22 +422,7 @@ impl App {
             let song_width = spare.min(240.);
 
             self.play_tools(ui);
-            let song = Tool {
-                name: "Song",
-                text: &s.title,
-                menu: true,
-                width: song_width,
-                ..Default::default()
-            }
-            .show(ui);
-            menu(
-                &song,
-                true,
-                "song_menu",
-                RectAlign::BOTTOM_START,
-                300.,
-                |ui| self.song_menu(ui, &mut selected),
-            );
+            self.song_picker(ui, song_width, &mut selected);
             ui.add_space(spare - song_width);
             self.position(ui, &s, bar, clock_width, wide);
             self.speed_tools(ui);
@@ -480,6 +476,86 @@ impl App {
         });
         ui.add_space(3.);
         self.song_map(ui, &s, menu_open);
+        selected
+    }
+
+    fn song_picker(&self, ui: &mut Ui, song_width: f32, selected: &mut usize) {
+        let song = Tool {
+            name: "Song",
+            text: &self.songs[self.index].title,
+            menu: true,
+            width: song_width,
+            ..Default::default()
+        }
+        .show(ui);
+        menu(
+            &song,
+            true,
+            "song_menu",
+            RectAlign::BOTTOM_START,
+            300.,
+            |ui| self.song_menu(ui, selected),
+        );
+    }
+
+    pub fn perform_toolbar(&mut self, ui: &mut Ui) -> usize {
+        let mut selected = self.index;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            let spare = ui.available_width() - (126. + 170. + 106. + HEIGHT + 5. * GAP);
+            let width = spare.min(350.);
+            self.song_picker(ui, width, &mut selected);
+            ui.allocate_ui_with_layout(
+                vec2(spare - width, HEIGHT),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.centered_and_justified(|ui| {
+                        ui.label(RichText::new(self.sheet.page_label()).color(GREY))
+                    });
+                },
+            );
+            Stepper::TextSize
+                .show(ui, &mut self.sheet.size, 60..=180)
+                .on_hover_text("Sheet text size");
+            let labels = ["Auto columns", "1 column", "2 columns", "3 columns"];
+            let columns = Tool {
+                name: "Columns",
+                text: labels[self.sheet.columns],
+                menu: true,
+                width: 170.,
+                ..Default::default()
+            }
+            .show(ui);
+            menu(
+                &columns,
+                true,
+                "columns_menu",
+                RectAlign::BOTTOM_END,
+                155.,
+                |ui| {
+                    for (i, label) in labels.iter().enumerate() {
+                        if wide_button(ui, *label) {
+                            self.sheet.columns = i;
+                            ui.close();
+                        }
+                    }
+                },
+            );
+            if (Tool {
+                name: "Diagrams",
+                text: "Diagrams",
+                width: 106.,
+                ..Default::default()
+            })
+            .toggled(self.sheet.diagrams)
+            .show(ui)
+            .clicked()
+            {
+                self.sheet.diagrams = !self.sheet.diagrams;
+            }
+            self.more_tools(ui);
+        });
+        ui.add_space(6.);
         selected
     }
 
@@ -715,15 +791,40 @@ impl App {
             RectAlign::BOTTOM_END,
             256.,
             |ui| {
+                ui.label(RichText::new("View").color(GREY));
                 ui.horizontal(|ui| {
-                    ui.add_space(10.);
-                    ui.label(RichText::new("Zoom").color(WHITE));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let mut zoom = (self.zoom * 100.).round() as usize;
-                        Stepper::Zoom.show(ui, &mut zoom, 80..=200);
-                        self.zoom = zoom as f32 / 100.;
-                    });
+                    for (performing, name) in [(false, "Practice"), (true, "Perform")] {
+                        let active = self.performing == performing;
+                        let (fill, ink) = if active {
+                            (MINT_FILL, MINT)
+                        } else {
+                            (GRID, WHITE)
+                        };
+                        if ui
+                            .add_sized(
+                                [124., 36.],
+                                Button::new(RichText::new(name).color(ink)).fill(fill),
+                            )
+                            .clicked()
+                            && !active
+                        {
+                            self.switch_view(ui.ctx());
+                            ui.close();
+                        }
+                    }
                 });
+                ui.separator();
+                if !self.performing {
+                    ui.horizontal(|ui| {
+                        ui.add_space(10.);
+                        ui.label(RichText::new("Zoom").color(WHITE));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let mut zoom = (self.zoom * 100.).round() as usize;
+                            Stepper::Zoom.show(ui, &mut zoom, 80..=200);
+                            self.zoom = zoom as f32 / 100.;
+                        });
+                    });
+                }
                 let song = &self.songs[self.index];
                 let guitar = &mut self.guitars[self.index];
                 let mut capo = guitar.capo;
@@ -753,6 +854,9 @@ impl App {
                 if menu_item(ui, "Keyboard shortcuts", "F1", true) {
                     shortcuts = true;
                 }
+                if self.performing {
+                    return;
+                }
                 ui.separator();
                 if menu_item(ui, "Export MP4", "", self.export.is_none()) {
                     if let Err(e) = self.start_export() {
@@ -778,7 +882,11 @@ impl App {
                 Grid::new("shortcut_list")
                     .spacing([16., 6.])
                     .show(ui, |ui| {
-                        for (keys, action) in SHORTCUTS {
+                        for &(keys, action) in if self.performing {
+                            PERFORM_KEYS
+                        } else {
+                            SHORTCUTS
+                        } {
                             Frame::new()
                                 .fill(BG)
                                 .corner_radius(4)

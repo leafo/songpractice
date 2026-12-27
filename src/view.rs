@@ -166,6 +166,19 @@ impl Canvas {
         }
     }
 }
+pub fn small_diagram(p: &Painter, center: Pos2, shape: &str) {
+    let k = 0.48;
+    let area = Rect::from_min_size(center - vec2(52.5, 82.) * k, vec2(105., 138.) * k);
+    Canvas {
+        p: p.clone(),
+        area,
+        x: k,
+        y: k,
+        k,
+    }
+    .diagram(0., shape, MINT);
+}
+
 pub fn time_at(s: &Song, t: f64, fraction: f32, zoom: f32) -> f64 {
     s.time(s.beat(t) + ((fraction * 1280. - HEAD) / (BEAT_WIDTH * zoom)) as f64)
         .clamp(0., s.duration)
