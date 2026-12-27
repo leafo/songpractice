@@ -15,12 +15,19 @@ The helper writes the decoded duration and relative audio path to `songs/artist-
 ## 2. Listen and map the performance
 
 - Listen to the entire recording, including the ending. Retry skipped clips with shorter windows and flag any passages you couldn't hear.
-- Identify the lead vocal by ear before consulting automated pitch estimates. Listen directly to each phrase for the starting pitch, melodic contour and sustained notes. Check how the singer varies each repeat.
-- Use pitch tracking and spectral analysis to check pitches, octaves and timing. If an estimate conflicts with what you hear, replay the passage at reduced speed without changing pitch. Check whether the tracker followed a guitar, backing harmony or overtone.
+- Identify the lead vocal by ear before consulting automated pitch estimates. Listen directly to each phrase for the starting pitch, melodic contour and sustained notes.
 - Mark the first downbeat, pickups, pauses, vocal entrances and instrumental breaks. Check the grid against drum and bass attacks throughout, especially across section changes. Anchor individual beats to preserve tempo drift.
 - Identify the sounding key and chords by ear. Check thirds and inversions against the bass. Use playable standard-tuning shapes and mention any simplifications, alternate tuning or capo assumptions.
 - Leave the capo off by default. Only set a capo if the original arrangement is very difficult to play without one. Common barre chords alone don't warrant a capo.
 - The player labels keys as major and supports one meter per song with chord changes on whole beats. Flag any part of the arrangement that doesn't fit.
+
+### Identify the intended vocal melody
+
+Transcribe the melody the singer intends to sing, as you would write it for another singer to learn. Allow for imperfect intonation, scoops, slides and other expressive choices.
+
+- Establish the sounding key and chords before finalizing vocal pitches. When a pitch is ambiguous, consider the underlying chord and melodic contour. Favor notes in the key while preserving intentional chromaticism.
+- Compare equivalent phrases across verses and choruses. Use clearer repeats to resolve uncertain notes and preserve deliberate variations.
+- Use pitch tracking and spectral analysis as supporting evidence for pitches, octaves and timing. Avoid rounding each measurement independently to the nearest semitone. If an estimate conflicts with what you hear, replay the passage at reduced speed without changing pitch. Check whether the tracker followed a guitar, backing harmony or overtone.
 
 ## 3. Encode the arrangement
 
@@ -34,7 +41,12 @@ Use the [v1 format](#song-format-v1). Keep one bar or event per line.
 
 ## 4. Verify the chart
 
-For songs with vocals, synthesize the charted `notes` and listen to the guide mixed with the original recording through every vocal passage, including repeats. Keep both the singer and guide clearly audible. Check for wrong pitches or octaves, extra notes, missed changes and early or late entrances and releases. Correct discrepancies and replay each edited phrase with the guide.
+For songs with vocals, synthesize the charted `notes` and listen through every vocal passage, including repeats, twice.
+
+1. Listen to the vocal guide on its own. Check that the melody sounds coherent, recognizable and singable.
+2. Mix the guide with the original recording. Keep both the singer and guide clearly audible. Check for wrong pitches or octaves, extra notes, missed changes and early or late entrances and releases.
+
+Correct discrepancies and replay each edited phrase both ways.
 
 `--check` validates chart structure, timing order, chord shapes and decoded duration within 50 ms.
 
