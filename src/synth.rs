@@ -1,17 +1,17 @@
 use crate::{audio::RATE, song::Song};
 
-fn frequency(midi: u8) -> f32 {
-    440. * 2_f32.powf((midi as f32 - 69.) / 12.)
+fn frequency(midi: u8, semitones: i8) -> f32 {
+    440. * 2_f32.powf((midi as f32 + semitones as f32 - 69.) / 12.)
 }
 
 // Standard guitar tuning, low E through high E. Keep the bass and octave
 // doublings from the diagram, including inversions and partial chords.
-fn frequencies(shape: &str) -> Vec<f32> {
+fn frequencies(shape: &str, semitones: i8) -> Vec<f32> {
     [40, 45, 50, 55, 59, 64]
         .into_iter()
         .zip(shape.bytes())
         .filter(|&(_, fret)| fret != b'x')
-        .map(|(open, fret)| frequency(open + (fret - b'0')))
+        .map(|(open, fret)| frequency(open + (fret - b'0'), semitones))
         .collect()
 }
 
@@ -34,7 +34,7 @@ pub struct Synth {
 }
 
 impl Synth {
-    pub fn new(song: &Song, start: f64, end: f64, rate: f64) -> Self {
+    pub fn new(song: &Song, start: f64, end: f64, rate: f64, semitones: i8) -> Self {
         let frame = |t: f64| ((t - start).max(0.) * rate).round() as usize;
         let mut chords = Vec::new();
         // Start on the current beat so a seek into a held chord sounds immediately.
@@ -54,14 +54,14 @@ impl Synth {
             let name = &song.chords[active].2;
             chords.push(Chord {
                 frame: frame(time),
-                notes: frequencies(&song.shapes[name]),
+                notes: frequencies(&song.shapes[name], semitones),
             });
         }
         let timed_note = |&(on, off, midi): &crate::song::TimedNote| {
             (on < end && off > start).then(|| Note {
                 start: frame(on),
                 end: frame(off.min(end)),
-                hz: frequency(midi),
+                hz: frequency(midi, semitones),
             })
         };
         Self {
@@ -153,11 +153,28 @@ mod tests {
 
     #[test]
     fn standard_tuning_uses_frets_and_skips_muted_strings() {
-        let notes = frequencies("x02220");
+        let notes = frequencies("x02220", 0);
         assert_eq!(notes.len(), 5);
         for (hz, expected) in notes.iter().zip([110., 164.81, 220., 277.18, 329.63]) {
             assert!((hz - expected).abs() < 0.01);
         }
+    }
+
+    #[test]
+    fn transpose_shifts_every_synth_voice_without_retiming() {
+        let mut song = Song::load("sample_songs/old-dan-tucker.json".as_ref()).unwrap();
+        song.chords = vec![(1, 1, "G".into())];
+        song.notes = vec![(0.1, 0.5, 69)];
+        song.instrumentals = vec![crate::song::Instrumental {
+            name: "Lead".into(),
+            notes: song.notes.clone(),
+        }];
+        let synth = Synth::new(&song, 0., 1., RATE as f64, -2);
+        for note in [&synth.melody[0], &synth.instrumental[0]] {
+            assert!((note.hz - 392.).abs() < 0.01);
+            assert_eq!(note.start, RATE / 10);
+        }
+        assert!((synth.chords[0].notes[0] - 87.307).abs() < 0.01);
     }
 
     #[test]
@@ -168,7 +185,7 @@ mod tests {
             name: "Lead".into(),
             notes: song.notes.clone(),
         }];
-        let synth = Synth::new(&song, 0., 0.5, RATE as f64);
+        let synth = Synth::new(&song, 0., 0.5, RATE as f64, 0);
         // Measure 44 full cycles of A4 after the attack, on the left channel.
         let start = RATE / 10;
         let mut out = vec![0.; start * 2];
@@ -199,7 +216,7 @@ mod tests {
             name: "Lead".into(),
             notes: vec![(0.1, 0.5, 69)],
         });
-        let synth = Synth::new(&song, 0.25, 0.75, RATE as f64);
+        let synth = Synth::new(&song, 0.25, 0.75, RATE as f64, 0);
         let mut out = vec![0.; RATE];
         synth.render_instrumental(0, &mut out);
         assert!(out[..out.len() / 2].iter().any(|&x| x != 0.));
@@ -214,7 +231,7 @@ mod tests {
         song.notes = vec![(0.1, 0.6, 69), (0.8, 1.3, 57)];
         for speed in [0.4, 1., 1.25] {
             let rate = RATE as f64 / speed;
-            let synth = Synth::new(&song, 0., 1., rate);
+            let synth = Synth::new(&song, 0., 1., rate, 0);
             let mut samples = vec![0.; rate.round() as usize * 2];
             for (i, block) in samples.chunks_mut(2048).enumerate() {
                 synth.render_melody(i * 1024, block);
@@ -227,7 +244,7 @@ mod tests {
                 let cycles = note.windows(2).filter(|s| s[0] <= 0. && s[1] > 0.).count();
                 assert!((cycles as f64 - (off - on) * hz / speed).abs() <= 1.);
             }
-            let seek = Synth::new(&song, 0.4, 0.5, rate);
+            let seek = Synth::new(&song, 0.4, 0.5, rate, 0);
             let mut out = vec![0.; frame(0.2)];
             seek.render_melody(0, &mut out);
             assert!(out[..2048].iter().any(|s| s.abs() > 0.1));
@@ -248,7 +265,7 @@ mod tests {
         let mut reference = None;
         for speed in [1., 0.4, 1.25] {
             let rate = RATE as f64 / speed;
-            let synth = Synth::new(&song, 0., song.bar(2), rate);
+            let synth = Synth::new(&song, 0., song.bar(2), rate, 0);
             assert_eq!(synth.chords.len(), 3);
             for (chord, beat) in synth.chords.iter().zip([0, 2, 4]) {
                 assert_eq!(chord.frame, (song.grid[beat] * rate).round() as usize);
@@ -260,10 +277,10 @@ mod tests {
             assert!(samples.iter().any(|v| v.abs() > 0.1));
             assert!(samples == *reference.get_or_insert_with(|| samples.clone()));
 
-            let seek = Synth::new(&song, song.grid[3] + 0.1, song.bar(1), rate);
+            let seek = Synth::new(&song, song.grid[3] + 0.1, song.bar(1), rate, 0);
             assert_eq!(seek.chords.len(), 1);
             assert_eq!(seek.chords[0].frame, 0);
-            assert_eq!(seek.chords[0].notes, frequencies("022100"));
+            assert_eq!(seek.chords[0].notes, frequencies("022100", 0));
             let mut split = vec![0.; 8192];
             for (i, block) in split.chunks_mut(2048).enumerate() {
                 seek.render_chords(i * 1024, block);

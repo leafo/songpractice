@@ -1,4 +1,4 @@
-// Display-only guitar voicings. Song and synth data always stay at concert pitch.
+// The sounding key follows the pitch shift. Only guitar shapes follow the capo.
 use crate::song::Song;
 use std::collections::HashMap;
 
@@ -6,37 +6,42 @@ pub const MAX_CAPO: usize = 12;
 
 pub struct Guitar {
     pub capo: usize,
-    pub key: String,
+    pub semitones: i8,
+    pub sounding_key: String,
+    pub shape_key: String,
     chords: HashMap<String, (String, Option<String>)>,
 }
 
 impl Guitar {
-    pub fn new(song: &Song, capo: usize) -> Self {
-        let key = transpose(&song.key, capo, true);
-        let key = if key == "Gb" && !capo.is_multiple_of(12) {
-            "F#".to_owned()
-        } else {
-            key
-        };
-        let flats = key == "F" || key.contains('b');
+    pub fn new(song: &Song, capo: usize, semitones: i8) -> Self {
+        let sounding_key = key_at(&song.key, semitones);
+        let offset = semitones - capo as i8;
+        let shape_key = key_at(&song.key, offset);
+        let flats = prefers_flats(&shape_key);
         let chords = song
             .shapes
             .iter()
             .map(|(name, original)| {
-                let label = transpose(name, capo, flats);
-                let shape = if capo == 0 || label == *name {
+                let label = transpose(name, offset, flats);
+                let shape = if label == *name {
                     Some(original.clone())
                 } else {
                     song.shapes
                         .get(&label)
                         .cloned()
                         .or_else(|| fingering(&label))
-                        .or_else(|| move_shape(original, capo))
+                        .or_else(|| move_shape(original, (-offset).rem_euclid(12) as usize))
                 };
                 (name.clone(), (label, shape))
             })
             .collect();
-        Self { capo, key, chords }
+        Self {
+            capo,
+            semitones,
+            sounding_key,
+            shape_key,
+            chords,
+        }
     }
 
     pub fn chord(&self, name: &str) -> (&str, Option<&str>) {
@@ -67,23 +72,51 @@ fn root(symbol: &str) -> Option<(usize, &str)> {
     }
 }
 
-fn transpose(symbol: &str, capo: usize, flats: bool) -> String {
+// Choose the nearest register, breaking a tritone tie downwards.
+pub fn key_choices(key: &str) -> [(String, i8); 12] {
+    let pitch = root(key).map_or(0, |(pitch, _)| pitch as i8);
+    std::array::from_fn(|i| {
+        let shift = (i as i8 - pitch + 6).rem_euclid(12) - 6;
+        (key_at(key, shift), shift)
+    })
+}
+
+fn key_at(key: &str, semitones: i8) -> String {
+    let name = transpose(key, semitones, true);
+    if name == "Gb" && semitones % 12 != 0 {
+        "F#".into()
+    } else {
+        name
+    }
+}
+
+fn prefers_flats(key: &str) -> bool {
+    key == "F" || key.contains('b')
+}
+
+fn note_name(pitch: i16, flats: bool) -> &'static str {
     const SHARPS: [&str; 12] = [
         "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
     ];
     const FLATS: [&str; 12] = [
         "C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B",
     ];
-    if capo.is_multiple_of(12) {
+    let names = if flats { FLATS } else { SHARPS };
+    names[pitch.rem_euclid(12) as usize]
+}
+
+pub fn pitch_name(pitch: i16, key: &str) -> &'static str {
+    note_name(pitch, prefers_flats(key))
+}
+
+fn transpose(symbol: &str, semitones: i8, flats: bool) -> String {
+    if semitones % 12 == 0 {
         return symbol.to_owned();
     }
     let Some((pitch, quality)) = root(symbol) else {
         return symbol.to_owned();
     };
-    let note = |p: usize| {
-        let names = if flats { FLATS } else { SHARPS };
-        names[(p + 12 - capo) % 12]
-    };
+    let note = |p: usize| note_name(p as i16 + i16::from(semitones), flats);
     if let Some((quality, bass)) = quality.rsplit_once('/')
         && let Some((bass, "")) = root(bass)
     {
@@ -182,8 +215,8 @@ mod tests {
         ] {
             song.shapes.insert(name.into(), shape.into());
         }
-        let guitar = Guitar::new(&song, 2);
-        assert_eq!(guitar.key, "G");
+        let guitar = Guitar::new(&song, 2, 0);
+        assert_eq!(guitar.shape_key, "G");
         for (name, label, shape) in [
             ("A", "G", "320003"),
             ("E", "D", "xx0232"),
@@ -194,11 +227,20 @@ mod tests {
         ] {
             assert_eq!(guitar.chord(name), (label, Some(shape)));
         }
+        let down = Guitar::new(&song, 0, -2);
+        assert_eq!(down.sounding_key, "G");
+        assert_eq!(down.chord("A"), guitar.chord("A"));
+        let both = Guitar::new(&song, 2, -2);
+        assert_eq!(both.sounding_key, "G");
+        assert_eq!(both.shape_key, "F");
+        assert_eq!(both.chord("A").0, "F");
+        assert_eq!(Guitar::new(&song, 2, 2).chord("A").0, "A");
+        assert_eq!(Guitar::new(&song, 12, -12).chord("A").0, "A");
         assert_eq!(song.key, "A");
         assert_eq!(song.shapes["F#m"], "244222");
-        assert_eq!(transpose("D/F#", 2, false), "C/E");
-        assert_eq!(transpose("Cm7/Bb", 2, true), "Bbm7/Ab");
-        assert_eq!(transpose("A6/9", 2, false), "G6/9");
+        assert_eq!(transpose("D/F#", -2, false), "C/E");
+        assert_eq!(transpose("Cm7/Bb", -2, true), "Bbm7/Ab");
+        assert_eq!(transpose("A6/9", -2, false), "G6/9");
         assert_eq!(transpose("Bb", 12, false), "Bb");
         assert_eq!(move_shape("x46654", 2).as_deref(), Some("x24432"));
         assert_eq!(move_shape("x03211", 2), None);

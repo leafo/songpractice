@@ -10,9 +10,11 @@ The player loads `songs/` if it contains a JSON chart and falls back to `sample_
 
 Press **Tab** or choose **More → View → Perform** for a silent chord sheet. Read down each column, then across. Adjust text size, columns, and chord diagrams in the toolbar. Switching back to Practice leaves playback paused.
 
-Use **More → Capo** to change guitar shapes without changing the audio. The app remembers the fret per song until you quit. **Reset capo** restores the chart setting.
+In **More**, click **Key** to pick the nearest version of a key, or drag **Transpose** up or down by up to 12 semitones. This shifts the recording, synth parts, and chord sheet while preserving tempo.
 
-**More → Export MP4** uses the current capo, practice aids, and mixer channels, including the count-in. Exports always play at normal speed and ignore master volume and mute.
+**Capo** changes guitar shapes independently. To take a song from A to G, set Transpose to −2. Use capo 0 for G shapes or capo 2 for F shapes. The app remembers both settings per song until you quit. **Reset to chart** restores the original key and capo.
+
+**More → Export MP4** uses the current key, capo, practice aids, and mixer channels, including the count-in. Exports always play at normal speed and ignore master volume and mute.
 
 ## Adding songs
 

@@ -31,6 +31,7 @@ impl Default for Sheet {
 struct LayoutKey {
     song: usize,
     capo: usize,
+    semitones: i8,
     viewport: Vec2,
     scale: f32,
     font: f32,
@@ -76,6 +77,7 @@ impl Sheet {
         let key = LayoutKey {
             song: index,
             capo: guitar.capo,
+            semitones: guitar.semitones,
             viewport,
             scale: ui.ctx().pixels_per_point(),
             font,
@@ -395,12 +397,12 @@ impl SheetLayout {
     fn header(&mut self, p: &Painter, song: &Song, guitar: &Guitar, left: f32, width: f32) -> f32 {
         let mut info = format!(
             "{}    ·    {} major    ·    {}/{}",
-            song.artist, song.key, song.beats_per_bar, song.beat_unit
+            song.artist, guitar.sounding_key, song.beats_per_bar, song.beat_unit
         );
         if guitar.capo > 0 {
             info.push_str(&format!(
                 "    ·    Capo {}  ·  {} shapes",
-                guitar.capo, guitar.key
+                guitar.capo, guitar.shape_key
             ));
         }
         let mut shapes = Vec::new();
@@ -467,7 +469,7 @@ mod tests {
     #[test]
     fn pickup_keeps_its_words_before_the_downbeat_and_uses_capo_shapes() {
         let song = Song::load("sample_songs/old-dan-tucker.json".as_ref()).unwrap();
-        let guitar = Guitar::new(&song, 2);
+        let guitar = Guitar::new(&song, 2, 0);
         let line = Line {
             words: vec!["before".into(), "on".into(), "after".into()],
             times: vec![
@@ -486,7 +488,7 @@ mod tests {
     #[test]
     fn reflow_preserves_all_words_in_reading_order() {
         let song = Song::load("sample_songs/old-dan-tucker.json".as_ref()).unwrap();
-        let guitar = Guitar::new(&song, 0);
+        let guitar = Guitar::new(&song, 0, 0);
         let ctx = Context::default();
         crate::view::setup(&ctx);
         ctx.run_ui(RawInput::default(), |ui| {
@@ -494,6 +496,7 @@ mod tests {
                 let key = LayoutKey {
                     song: 0,
                     capo: 0,
+                    semitones: 0,
                     viewport: vec2(936., 610.),
                     scale: 1.,
                     font,

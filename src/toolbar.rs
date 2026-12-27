@@ -304,15 +304,16 @@ enum Stepper {
     TextSize,
     Zoom,
     Capo,
+    Transpose,
     Bar { looping: bool },
 }
 
 impl Stepper {
-    fn show(
+    fn show<N: emath::Numeric + Ord + Send + Sync + Default>(
         self,
         ui: &mut Ui,
-        value: &mut usize,
-        range: std::ops::RangeInclusive<usize>,
+        value: &mut N,
+        range: std::ops::RangeInclusive<N>,
     ) -> Response {
         let (min, max) = (*range.start(), *range.end());
         let (width, height, side, step) = match self {
@@ -344,7 +345,7 @@ impl Stepper {
                     .min_size(vec2(side, height))
             };
             if ui.add(button("−", true)).clicked() {
-                *value = value.saturating_sub(step).max(min);
+                *value = N::from_f64(value.to_f64() - f64::from(step)).max(min);
             }
             let res = ui
                 .scope(|ui| {
@@ -355,7 +356,7 @@ impl Stepper {
                     // Keep the preview local until release when a change would restart playback.
                     let id = ui.next_auto_id().with("preview");
                     let mut preview = ui
-                        .data_mut(|data| data.remove_temp::<usize>(id))
+                        .data_mut(|data| data.remove_temp::<N>(id))
                         .unwrap_or(*value);
                     let mut input = DragValue::new(&mut preview)
                         .range(range)
@@ -369,7 +370,10 @@ impl Stepper {
                         ui.style_mut().explanation_tooltips = false;
                     }
                     let res = ui.add(input);
-                    let defer = matches!(self, Self::Speed | Self::Bar { looping: true });
+                    let defer = matches!(
+                        self,
+                        Self::Speed | Self::Transpose | Self::Bar { looping: true }
+                    );
                     if defer && res.dragged() {
                         ui.data_mut(|data| data.insert_temp(id, preview));
                     } else if res.changed() || res.drag_stopped() {
@@ -382,7 +386,7 @@ impl Stepper {
                 })
                 .inner;
             if ui.add(button("+", false)).clicked() {
-                *value = (*value + step).min(max);
+                *value = N::from_f64(value.to_f64() + f64::from(step)).min(max);
             }
             res
         })
@@ -663,7 +667,7 @@ impl App {
             });
         });
         if old != self.speed {
-            self.speed_changed();
+            self.restart_if_playing();
         }
     }
 
@@ -775,6 +779,99 @@ impl App {
         );
     }
 
+    fn key_tools(&mut self, ui: &mut Ui) {
+        let song = &self.songs[self.index];
+        let guitar = &mut self.guitars[self.index];
+        let mut semitones = guitar.semitones;
+        let mut capo = guitar.capo;
+        let id = ui.make_persistent_id("key_picker");
+        let mut choosing = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+        ui.horizontal(|ui| {
+            ui.add_space(10.);
+            ui.label(format!("Original   {}", song.key));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let key = ui.add_sized(
+                    [116., 32.],
+                    Button::new((format!("Key   {}", guitar.sounding_key), Atom::grow())),
+                );
+                Icon::Down.paint(ui.painter(), key.rect.right_center() - vec2(18., 0.), WHITE);
+                if key.clicked() {
+                    choosing = !choosing;
+                }
+            });
+        });
+        if choosing {
+            Grid::new("target_keys").spacing([4., 4.]).show(ui, |ui| {
+                for (i, (name, shift)) in crate::guitar::key_choices(&song.key)
+                    .into_iter()
+                    .enumerate()
+                {
+                    let active = name == guitar.sounding_key;
+                    let (fill, ink) = if active {
+                        (MINT_FILL, MINT)
+                    } else {
+                        (GRID, WHITE)
+                    };
+                    if ui
+                        .add_sized(
+                            [61., 30.],
+                            Button::new(RichText::new(name).color(ink)).fill(fill),
+                        )
+                        .clicked()
+                    {
+                        semitones = shift;
+                        choosing = false;
+                    }
+                    if i % 4 == 3 {
+                        ui.end_row();
+                    }
+                }
+            });
+        }
+        ui.data_mut(|d| d.insert_temp(id, choosing));
+        ui.horizontal(|ui| {
+            ui.add_space(10.);
+            ui.label("Transpose");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                Stepper::Transpose
+                    .show(ui, &mut semitones, -12..=12)
+                    .on_hover_text("Semitones from the original recording");
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(10.);
+            ui.label("Capo");
+            ui.label(RichText::new(format!("{} shapes", guitar.shape_key)).color(MINT));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                Stepper::Capo.show(ui, &mut capo, 0..=crate::guitar::MAX_CAPO);
+            });
+        });
+        if menu_item(
+            ui,
+            "Reset capo",
+            &format!("Chart · {}", song.capo),
+            capo != song.capo,
+        ) {
+            capo = song.capo;
+        }
+        if menu_item(
+            ui,
+            "Reset to chart",
+            &song.key,
+            semitones != 0 || capo != song.capo,
+        ) {
+            capo = song.capo;
+            semitones = 0;
+        }
+        let pitch_changed = semitones != guitar.semitones;
+        if pitch_changed || capo != guitar.capo {
+            *guitar = crate::guitar::Guitar::new(song, capo, semitones);
+        }
+        if pitch_changed {
+            self.restart_if_playing();
+        }
+    }
+
     fn more_tools(&mut self, ui: &mut Ui) {
         let more = Tool {
             name: "More",
@@ -825,27 +922,8 @@ impl App {
                         });
                     });
                 }
-                let song = &self.songs[self.index];
-                let guitar = &mut self.guitars[self.index];
-                let mut capo = guitar.capo;
-                ui.horizontal(|ui| {
-                    ui.add_space(10.);
-                    ui.label(RichText::new("Capo").color(WHITE));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        Stepper::Capo.show(ui, &mut capo, 0..=crate::guitar::MAX_CAPO);
-                    });
-                });
-                if menu_item(
-                    ui,
-                    "Reset capo",
-                    &format!("Chart · {}", song.capo),
-                    capo != song.capo,
-                ) {
-                    capo = song.capo;
-                }
-                if capo != guitar.capo {
-                    *guitar = crate::guitar::Guitar::new(song, capo);
-                }
+                ui.separator();
+                self.key_tools(ui);
                 ui.separator();
                 if menu_item(ui, "Fullscreen", "F", true) {
                     toggle_fullscreen(ui.ctx());

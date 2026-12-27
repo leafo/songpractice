@@ -25,6 +25,7 @@ const FPS: u32 = 30;
 
 const MIX_ENV: &str = "SONGPRACTICE_EXPORT_MIX";
 const AIDS_ENV: &str = "SONGPRACTICE_EXPORT_AIDS";
+const TRANSPOSE_ENV: &str = "SONGPRACTICE_EXPORT_TRANSPOSE";
 const CAPO_ENV: &str = "SONGPRACTICE_EXPORT_CAPO";
 const PROGRESS_ENV: &str = "SONGPRACTICE_EXPORT_PROGRESS";
 
@@ -53,7 +54,7 @@ impl Job {
     pub fn start(
         chart: &Path,
         output: PathBuf,
-        capo: usize,
+        guitar: &crate::guitar::Guitar,
         aids: view::PracticeAids,
         mixer: Mixer,
     ) -> Result<Self> {
@@ -64,7 +65,8 @@ impl Job {
             .env(PROGRESS_ENV, "1")
             .env(MIX_ENV, serde_json::to_string(&ExportMix::from(mixer))?)
             .env(AIDS_ENV, serde_json::to_string(&aids)?)
-            .env(CAPO_ENV, capo.to_string())
+            .env(CAPO_ENV, guitar.capo.to_string())
+            .env(TRANSPOSE_ENV, guitar.semitones.to_string())
             .stdout(Stdio::piped())
             .spawn()?;
         let pipe = child.stdout.take().unwrap();
@@ -154,7 +156,12 @@ pub fn render(song: Arc<Song>, dest: &Path, limit: Option<f64>, preview: bool) -
         .and_then(|s| s.parse().ok())
         .filter(|&n| n <= crate::guitar::MAX_CAPO)
         .unwrap_or(song.capo);
-    let guitar = crate::guitar::Guitar::new(&song, capo);
+    let semitones = std::env::var(TRANSPOSE_ENV)
+        .ok()
+        .and_then(|s| s.parse::<i8>().ok())
+        .filter(|n| (-12..=12).contains(n))
+        .unwrap_or(0);
+    let guitar = crate::guitar::Guitar::new(&song, capo, semitones);
     let height = if preview { 850 } else { 720 };
     let sdl = sdl2::init().map_err(|e| anyhow!(e))?;
     let video = sdl.video().map_err(|e| anyhow!(e))?;
@@ -204,7 +211,7 @@ pub fn render(song: Arc<Song>, dest: &Path, limit: Option<f64>, preview: bool) -
     } else {
         let f;
         (temp, f) = Temp::create("raw")?;
-        audio::export_audio(&song, mix.levels, mix.count_in, duration, f)?;
+        audio::export_audio(&song, mix.levels, mix.count_in, semitones, duration, f)?;
         let meta;
         (metadata, meta) = Temp::create("ffmeta")?;
         chapters(&song, count, duration, meta)?;

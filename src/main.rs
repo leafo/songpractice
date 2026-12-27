@@ -189,7 +189,7 @@ impl App {
         Self {
             guitars: songs
                 .iter()
-                .map(|s| guitar::Guitar::new(s, s.capo))
+                .map(|s| guitar::Guitar::new(s, s.capo, 0))
                 .collect(),
             songs,
             index: 0,
@@ -243,6 +243,7 @@ impl App {
             start,
             count,
             speed: self.speed as f64 / 100.,
+            semitones: self.guitars[self.index].semitones,
             repeat: self.playback_loop(start),
         }));
     }
@@ -290,7 +291,7 @@ impl App {
         self.repeat = false;
         self.toggle_loop();
     }
-    fn speed_changed(&mut self) {
+    fn restart_if_playing(&mut self) {
         if self.playing {
             self.play(self.clock.remaining > 0.)
         }
@@ -309,7 +310,7 @@ impl App {
         self.export = Some(export::Job::start(
             &song.path,
             output,
-            self.guitars[self.index].capo,
+            &self.guitars[self.index],
             self.aids,
             self.mix,
         )?);
@@ -388,11 +389,11 @@ impl App {
         }
         if key(Key::ArrowDown) {
             self.speed = (self.speed - 5).max(40);
-            self.speed_changed()
+            self.restart_if_playing()
         }
         if key(Key::ArrowUp) {
             self.speed = (self.speed + 5).min(125);
-            self.speed_changed()
+            self.restart_if_playing()
         }
         if key(Key::F) {
             toggle_fullscreen(ui.ctx())
@@ -840,7 +841,7 @@ mod tests {
         screen.app = App::new(vec![Arc::new(song)]);
         screen.app.audio = Audio::disconnected();
         let s = screen.app.songs[0].clone();
-        screen.app.guitars[0] = guitar::Guitar::new(&s, 2);
+        screen.app.guitars[0] = guitar::Guitar::new(&s, 2, 0);
         // Bar 5 holds G from bar 4. Loop before the change to D at bar 8.
         screen.app.a = 5;
         screen.app.b = 7;
@@ -899,6 +900,63 @@ mod tests {
         screen.frame(pointer_events(end, false));
         screen.click(start + vec2(43., 0.));
         assert_eq!(screen.app.zoom, 1.28);
+    }
+
+    #[test]
+    fn transpose_drag_defers_pitch_change_until_release() {
+        let mut screen = Screen::new(vec2(960., 680.));
+        screen.click(pos2(928., 32.));
+        let label = screen.find("Transpose").unwrap();
+        let start = screen
+            .frame(vec![])
+            .into_iter()
+            .find(|(name, r)| name == "0" && r.y_range().contains(label.center().y))
+            .unwrap()
+            .1
+            .center();
+        let end = start - vec2(12., 0.);
+        screen.frame(pointer_events(start, true));
+        screen.frame(vec![Event::PointerMoved(end)]);
+        assert_eq!(screen.app.guitars[0].semitones, 0);
+        screen.frame(pointer_events(end, false));
+        assert_eq!(screen.app.guitars[0].semitones, -3);
+        assert_eq!(screen.app.guitars[0].capo, 0);
+    }
+
+    #[test]
+    fn key_picker_changes_pitch_independently_of_capo_in_both_views() {
+        let mut screen = Screen::new(vec2(960., 680.));
+        screen.app.seek(6.);
+        screen.app.play(false);
+        let more = pos2(928., 32.);
+        screen.click(more);
+        screen.click_label("Key   G");
+        // The fullscreen shortcut also has an F label below the picker.
+        screen.find("F").unwrap();
+        let key = screen
+            .frame(vec![])
+            .into_iter()
+            .find(|(text, _)| text == "F")
+            .unwrap()
+            .1;
+        screen.click(key.center());
+        assert_eq!(screen.app.guitars[0].semitones, -2);
+        assert_eq!(screen.app.guitars[0].capo, 0);
+        assert!(screen.app.playing && screen.app.clock.t == 6.);
+        screen.key(Key::Tab);
+        assert!(
+            screen
+                .find("Covered by leafo    ·    F major    ·    4/4")
+                .is_some()
+        );
+        screen.click(more);
+        screen.click_label("+");
+        assert_eq!(screen.app.guitars[0].shape_key, "E");
+        assert_eq!(screen.app.guitars[0].sounding_key, "F");
+        screen.click_label("Reset to chart");
+        assert_eq!(screen.app.guitars[0].semitones, 0);
+        assert_eq!(screen.app.guitars[0].capo, 0);
+        assert!(!screen.app.playing);
     }
 
     #[test]

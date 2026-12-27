@@ -14,12 +14,6 @@ const BLUE: Color32 = Color32::from_rgb(136, 183, 238);
 const LAVENDER: Color32 = Color32::from_rgb(196, 161, 255);
 const HEAD: f32 = 360.;
 const BEAT_WIDTH: f32 = 76.;
-fn pitch_name(m: u8) -> &'static str {
-    [
-        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
-    ][(m % 12) as usize]
-}
-
 pub fn setup(ctx: &Context) {
     ctx.all_styles_mut(|s| {
         s.visuals.widgets.inactive.bg_fill = GRID;
@@ -419,7 +413,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
         Align2::RIGHT_CENTER,
         &format!(
             "{} major    /    {}/{}",
-            s.key, s.beats_per_bar, s.beat_unit
+            guitar.sounding_key, s.beats_per_bar, s.beat_unit
         ),
         18.,
         GREY,
@@ -429,7 +423,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             890.,
             if compact { 85. } else { 119. },
             left,
-            &format!("Capo {} · {} shapes", guitar.capo, guitar.key),
+            &format!("Capo {} · {} shapes", guitar.capo, guitar.shape_key),
             17.,
             MINT,
         );
@@ -580,7 +574,10 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             center,
             label_y,
             mid,
-            pitch_name(m),
+            crate::guitar::pitch_name(
+                i16::from(m) + i16::from(guitar.semitones),
+                &guitar.sounding_key,
+            ),
             24. * zoom.min(1.),
             color,
         );
@@ -623,12 +620,13 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
     v.fill(v.rect(0., 158., 65., 397.), 0., BG);
     v.txt(10., 249., left, "BAR", 14., GREY);
     for &m in &pitches {
-        let n = pitch_name(m);
+        let pitch = i16::from(m) + i16::from(guitar.semitones);
+        let n = crate::guitar::pitch_name(pitch, &guitar.sounding_key);
         v.txt(
             10.,
             py(m),
             left,
-            &format!("{n}{}", m as i16 / 12 - 1),
+            &format!("{n}{}", pitch.div_euclid(12) - 1),
             13.,
             GREY,
         )

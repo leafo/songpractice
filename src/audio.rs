@@ -55,10 +55,11 @@ impl Drop for Stretch {
     }
 }
 impl Stretch {
-    fn new(speed: f64) -> Result<Self> {
+    fn new(speed: f64, semitones: i8) -> Result<Self> {
         // Realtime, single threaded, stereo together, R3 finer engine.
         unsafe {
-            let s = rubberband_new(RATE as u32, 2, 0x30010001, 1. / speed, 1.);
+            let pitch = 2_f64.powf(f64::from(semitones) / 12.);
+            let s = rubberband_new(RATE as u32, 2, 0x30010001, 1. / speed, pitch);
             ensure!(!s.is_null(), "Cannot initialize Rubber Band");
             Ok(Self {
                 s,
@@ -108,6 +109,41 @@ impl Stretch {
         }
     }
 }
+// A fresh processor starts at a seek, loop return or unmute. Only the recording
+// goes through Rubber Band. Synth voices are pitched directly at their source.
+#[derive(Default)]
+struct Recording {
+    stretch: Option<Stretch>,
+    cursor: usize,
+}
+
+impl Recording {
+    fn block(
+        &mut self,
+        samples: &[f32],
+        frame: usize,
+        speed: f64,
+        semitones: i8,
+        out: &mut Vec<f32>,
+    ) -> Result<()> {
+        if samples.is_empty() || (speed == 1. && semitones == 0) {
+            let start = (frame * 2).min(samples.len());
+            out.extend_from_slice(&samples[start..(start + 2048).min(samples.len())]);
+            out.resize(2048, 0.);
+        } else {
+            if self.stretch.is_none() {
+                self.cursor = ((frame as f64 * speed).round() as usize).min(samples.len() / 2);
+                self.stretch = Some(Stretch::new(speed, semitones)?);
+            }
+            self.stretch
+                .as_mut()
+                .unwrap()
+                .block(samples, &mut self.cursor, out);
+        }
+        Ok(())
+    }
+}
+
 const CLICK_FRAMES: usize = 4000;
 
 // A negative offset means the click began in the preceding audio block.
@@ -163,6 +199,7 @@ pub struct Play {
     pub song: Arc<Song>,
     pub start: f64,
     pub speed: f64,
+    pub semitones: i8,
     pub count: bool,
     pub repeat: Option<(f64, f64)>,
 }
@@ -268,12 +305,12 @@ struct Backing<'a> {
 }
 
 impl<'a> Backing<'a> {
-    fn new(song: &'a Song, start: f64, end: f64, rate: f64) -> Self {
+    fn new(song: &'a Song, start: f64, end: f64, rate: f64, semitones: i8) -> Self {
         Self {
             song,
             start,
             rate,
-            synth: Synth::new(song, start, end, rate),
+            synth: Synth::new(song, start, end, rate, semitones),
             track: Vec::with_capacity(2048),
         }
     }
@@ -323,6 +360,7 @@ pub fn export_audio(
     song: &Song,
     levels: Levels,
     count_in: bool,
+    semitones: i8,
     duration: f64,
     mut writer: impl std::io::Write,
 ) -> Result<()> {
@@ -350,16 +388,20 @@ pub fn export_audio(
     } else {
         Vec::new()
     };
-    let mut backing = Backing::new(song, 0., song.duration, RATE as f64);
-    let mut block = [0.; 2048];
-    for frame in (0..remaining).step_by(1024) {
-        let out = &mut block[..2 * (remaining - frame).min(1024)];
-        let start = (2 * frame).min(recording.len());
-        let n = out.len().min(recording.len() - start);
-        out[..n].copy_from_slice(&recording[start..start + n]);
-        out[n..].fill(0.);
-        backing.mix(out, frame, levels, levels, None);
-        write(out)?;
+    let mut backing = Backing::new(song, 0., song.duration, RATE as f64, semitones);
+    let mut source = Recording::default();
+    let mut out = Vec::with_capacity(2048);
+    let mut frame = 0;
+    while frame < remaining {
+        out.clear();
+        source.block(&recording, frame, 1., semitones, &mut out)?;
+        if out.is_empty() {
+            continue;
+        }
+        out.truncate(2 * (remaining - frame));
+        backing.mix(&mut out, frame, levels, levels, None);
+        write(&out)?;
+        frame += out.len() / 2;
     }
     Ok(())
 }
@@ -401,10 +443,9 @@ fn stream(
     let mut out = Vec::with_capacity(2048);
     let mut running = false;
     loop {
-        let mut backing = Backing::new(&p.song, start, end, rate);
+        let mut backing = Backing::new(&p.song, start, end, rate, p.semitones);
         let len = frames(end - start).max(1);
-        let mut stretch = None;
-        let mut cursor = 0;
+        let mut source = Recording::default();
         let mut produced = 0;
         loop {
             match cmd.try_recv() {
@@ -455,26 +496,13 @@ fn stream(
                         |t: f64| 2 * ((t * RATE as f64).round() as usize).min(data.len() / 2);
                     let src = &data[sample(start)..sample(end)];
                     ensure!(!src.is_empty(), "Empty playback range");
-                    if p.speed != 1. {
-                        if stretch.is_none() {
-                            cursor =
-                                ((produced as f64 * p.speed).round() as usize).min(src.len() / 2);
-                            stretch = Some(Stretch::new(p.speed)?);
-                        }
-                        stretch.as_mut().unwrap().block(src, &mut cursor, &mut out);
-                        if out.is_empty() {
-                            continue;
-                        }
-                    } else {
-                        let i = (produced * 2).min(src.len());
-                        out.extend_from_slice(&src[i..(i + 2048).min(src.len())]);
-                        if out.is_empty() {
-                            out.resize(2, 0.)
-                        }
+                    source.block(src, produced, p.speed, p.semitones, &mut out)?;
+                    if out.is_empty() {
+                        continue;
                     }
                     out.truncate(2 * (len - produced));
                 } else {
-                    stretch = None;
+                    source = Recording::default();
                     out.resize(2 * (len - produced).min(1024), 0.);
                 }
                 backing.mix(&mut out, produced, previous, mix, p.repeat.map(|_| len));
@@ -516,7 +544,7 @@ mod tests {
             expected.extend(beat.iter().map(|v| v * 0.5));
             let mut bytes = Vec::new();
             let duration = expected.len() as f64 / (2 * RATE) as f64;
-            export_audio(&song, levels, count, duration, &mut bytes).unwrap();
+            export_audio(&song, levels, count, 0, duration, &mut bytes).unwrap();
             let samples = bytes
                 .as_chunks::<4>()
                 .0
@@ -560,12 +588,21 @@ mod tests {
         }
     }
     #[test]
-    fn preserve_pitch() {
+    fn speed_and_pitch_are_independent() {
         let src: Vec<f32> = (0..RATE * 2)
             .flat_map(|i| [(std::f32::consts::TAU * 440. * i as f32 / RATE as f32).sin() * 0.5; 2])
             .collect();
-        for speed in [0.4, 0.5, 0.75, 1.25] {
-            let mut dsp = Stretch::new(speed).unwrap();
+        for (speed, shift, expected) in [
+            (0.4, 0, 440),
+            (0.5, 0, 440),
+            (0.75, 0, 440),
+            (1.25, 0, 440),
+            (1., -2, 392),
+            (0.75, 2, 494),
+            (1., 12, 880),
+            (1., -12, 220),
+        ] {
+            let mut dsp = Stretch::new(speed, shift).unwrap();
             let mut cursor = 0;
             let mut signal = vec![];
             let mut out = vec![];
@@ -581,7 +618,7 @@ mod tests {
                 .windows(2)
                 .filter(|s| s[0] <= 0. && s[1] > 0.)
                 .count();
-            assert!(hz.abs_diff(440) < 3, "{speed}: {hz}");
+            assert!(hz.abs_diff(expected) < 3, "{speed} {shift}: {hz}");
         }
     }
     #[test]
@@ -611,6 +648,7 @@ mod tests {
             song: Arc::new(chart),
             start: 1.2,
             speed: 0.75,
+            semitones: -2,
             count: false,
             repeat: Some((1., 1.6)),
         }));
@@ -624,6 +662,7 @@ mod tests {
             song: song.clone(),
             start: 0.,
             speed: 1.,
+            semitones: 0,
             count: true,
             repeat: None,
         };
@@ -634,6 +673,7 @@ mod tests {
         p.count = false;
         p.repeat = Some((16., 16.6));
         p.speed = 0.75;
+        p.semitones = -2;
         audio.send(Some(p.clone()));
         wait(&audio, &|c| c.t < 16.);
         mixer.metronome.enabled = true;
