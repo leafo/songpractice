@@ -572,6 +572,20 @@ mod tests {
     }
 
     #[test]
+    fn position_error_does_not_build_up_when_the_device_clock_is_fast_or_slow() {
+        let (step, burst) = (0.006, 0.1);
+        for rate in [0.99, 1.01] {
+            let mut position = Position::default();
+            for i in 1..100_000 {
+                let played = i as f64 * step * rate;
+                let queue = ((played / burst).floor() * burst * RATE as f64) as usize;
+                let offset = position.advance(queue, step) as f64 / RATE as f64 - played;
+                assert!(offset.abs() < burst + 0.015, "{offset} after {played}");
+            }
+        }
+    }
+
+    #[test]
     fn position_stops_near_the_queue_when_the_device_stalls() {
         let mut position = Position::default();
         for _ in 0..1000 {

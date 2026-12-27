@@ -2,6 +2,7 @@ mod audio;
 mod export;
 mod guitar;
 mod mixer;
+mod playhead;
 mod sheet;
 mod song;
 mod synth;
@@ -16,6 +17,7 @@ use song::Song;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    time::Instant,
 };
 use toolbar::{AIDS_MENU, MapDrag, SHORTCUTS_MENU, SOUND_MENU, toggle_fullscreen};
 use view::BG;
@@ -121,6 +123,8 @@ struct App {
     guitars: Vec<guitar::Guitar>,
     audio: Audio,
     clock: Clock,
+    playhead: playhead::Playhead,
+    frame_start: Instant,
     playing: bool,
     performing: bool,
     sheet: sheet::Sheet,
@@ -210,6 +214,8 @@ impl App {
             index: 0,
             audio: Audio::new(),
             clock: Clock::default(),
+            playhead: playhead::Playhead::default(),
+            frame_start: Instant::now(),
             playing: false,
             performing: false,
             sheet: sheet::Sheet::default(),
@@ -253,6 +259,7 @@ impl App {
         };
         self.error.clear();
         self.playing = true;
+        self.playhead.stop();
         if let Some(timing) = &mut self.timing {
             timing.restart();
         }
@@ -422,29 +429,9 @@ impl App {
 }
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
-        if let Some(c) = self.audio.poll() {
-            match c {
-                Ok(c) => {
-                    self.clock = c;
-                    self.playing = !c.done;
-                    if let Some(timing) = &mut self.timing {
-                        timing.audio_started();
-                    }
-                }
-                Err(e) => {
-                    self.playing = false;
-                    self.error = e.to_string();
-                    self.clock.remaining = 0.
-                }
-            }
-        }
-        if let Some(timing) = &mut self.timing {
-            timing.begin_frame(
-                ui.ctx(),
-                self.clock,
-                self.speed as f64 / 100.,
-                frame.info().cpu_usage,
-            );
+        // egui can run another pass to finish the layout of the same frame.
+        if ui.ctx().current_pass_index() == 0 {
+            self.advance_clock(ui.ctx(), frame.info().cpu_usage);
         }
         if let Some(job) = &mut self.export {
             ui.ctx()
@@ -478,6 +465,36 @@ impl eframe::App for App {
     }
 }
 impl App {
+    fn advance_clock(&mut self, ctx: &Context, work: Option<f32>) {
+        let now = Instant::now();
+        let elapsed = (now - self.frame_start).as_secs_f64();
+        self.frame_start = now;
+        let mut audio = None;
+        match self.audio.poll() {
+            Some(Ok(c)) if c.done => {
+                self.clock = c;
+                self.playing = false;
+            }
+            Some(Ok(c)) => audio = Some(c),
+            Some(Err(e)) => {
+                self.playing = false;
+                self.error = e.to_string();
+                self.clock.remaining = 0.;
+            }
+            None => {}
+        }
+        if !self.playing {
+            return;
+        }
+        let speed = self.speed as f64 / 100.;
+        if let Some(clock) = self.playhead.frame(audio, speed, elapsed) {
+            self.clock = clock;
+            self.clock.t = clock.t.min(self.songs[self.index].duration);
+            if let Some(timing) = &mut self.timing {
+                timing.begin_frame(ctx, clock, speed, self.playhead.audio_lead(), work);
+            }
+        }
+    }
     fn finish_timing(&mut self) {
         if let Some(timing) = &mut self.timing {
             timing.finish(&self.songs[self.index].title, self.speed);
