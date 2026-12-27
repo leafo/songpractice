@@ -25,9 +25,11 @@ The helper writes the decoded duration and relative audio path to `songs/artist-
 
 Transcribe the melody the singer intends to sing, as you would write it for another singer to learn. Allow for imperfect intonation, scoops, slides and other expressive choices.
 
-- Establish the sounding key and chords before finalizing vocal pitches. When a pitch is ambiguous, consider the underlying chord and melodic contour. Favor notes in the key while preserving intentional chromaticism.
-- Compare equivalent phrases across verses and choruses. Use clearer repeats to resolve uncertain notes and preserve deliberate variations.
-- Use pitch tracking and spectral analysis as supporting evidence for pitches, octaves and timing. Avoid rounding each measurement independently to the nearest semitone. If an estimate conflicts with what you hear, replay the passage at reduced speed without changing pitch. Check whether the tracker followed a guitar, backing harmony or overtone.
+1. If the user supplies sheet music, notation or another melodic reference, use it to establish the intended melody. Check the recorded key, octave, timing, phrasing and arrangement for differences.
+2. Trace each phrase by ear before assigning pitches. Listen for repeated notes, steps, skips, leaps and changes of register. Compare the size and direction of intervals in similar phrases, especially at phrase endings.
+3. Establish the sounding key and identify which scale degrees recur in the clearest phrases. The melody may use a pentatonic scale, a full diatonic scale or a modal pattern. When a note is ambiguous, give more weight to the recurring intervals and pitches than to whether the note belongs to the underlying chord. Keep new scale degrees and chromatic notes when the melody supports them.
+4. Draft one representative melody for each repeated section. Compare all performances of that section and use the clearest examples to resolve uncertain phrases. Adapt the result to each repeat's syllable count, phrasing and deliberate melodic variations.
+5. Use pitch tracking and spectral analysis as supporting evidence for pitches, octaves and timing. Avoid rounding each measurement independently to the nearest semitone. If an estimate conflicts with what you hear, replay the passage at reduced speed without changing pitch. Check whether the tracker followed a guitar, backing harmony or overtone.
 
 ## 3. Encode the arrangement
 
@@ -46,7 +48,7 @@ For songs with vocals, synthesize the charted `notes` and listen through every v
 1. Listen to the vocal guide on its own. Check that the melody sounds coherent, recognizable and singable.
 2. Mix the guide with the original recording. Keep both the singer and guide clearly audible. Check for wrong pitches or octaves, extra notes, missed changes and early or late entrances and releases.
 
-Correct discrepancies and replay each edited phrase both ways.
+For the least certain phrases, audition plausible alternatives in context. Recheck unexpected scale degrees, intervals that sound too small, differences between repeats and notes that may come from the accompaniment. Compare each alternative with the clearest repeat and any supplied reference. Correct discrepancies and replay each edited phrase both ways.
 
 `--check` validates chart structure, timing order, chord shapes and decoded duration within 50 ms.
 
