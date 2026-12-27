@@ -30,17 +30,16 @@ pub fn setup(ctx: &Context) {
         }
     });
     let mut fonts = FontDefinitions::default();
-    if let Ok(bytes) = std::fs::read("/usr/share/fonts/TTF/Lato-Bold.ttf") {
-        fonts
-            .font_data
-            .insert("Lato".into(), FontData::from_owned(bytes).into());
-        fonts
-            .families
-            .get_mut(&FontFamily::Proportional)
-            .unwrap()
-            .insert(0, "Lato".into());
-        ctx.set_fonts(fonts);
-    }
+    fonts.font_data.insert(
+        "Lato".into(),
+        FontData::from_static(include_bytes!("../assets/fonts/Lato-Bold.ttf")).into(),
+    );
+    fonts
+        .families
+        .get_mut(&FontFamily::Proportional)
+        .unwrap()
+        .insert(0, "Lato".into());
+    ctx.set_fonts(fonts);
 }
 struct Canvas {
     p: Painter,
@@ -792,6 +791,31 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fonts_cover_every_character_in_the_interface() {
+        let ctx = Context::default();
+        setup(&ctx);
+        ctx.run_ui(Default::default(), |_| {})
+            .textures_delta
+            .clear();
+        let sources = [
+            include_str!("main.rs"),
+            include_str!("sheet.rs"),
+            include_str!("toolbar.rs"),
+            include_str!("view.rs"),
+            include_str!("mixer.rs"),
+        ];
+        let mut missing: Vec<char> = sources
+            .iter()
+            .flat_map(|source| source.chars())
+            .filter(|c| !c.is_ascii())
+            .filter(|&c| !ctx.fonts_mut(|f| f.has_glyph(&FontId::proportional(20.), c)))
+            .collect();
+        missing.sort();
+        missing.dedup();
+        assert!(missing.is_empty(), "{missing:?}");
+    }
 
     fn lyric_display(lines: &[Line], t: f64) -> LyricDisplay<'_> {
         let ends = crate::song::release_index(lines.iter().map(Line::end));

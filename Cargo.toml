@@ -24,6 +24,7 @@ depends = "$auto, ffmpeg, libegl1, libgl1, libwayland-client0, libwayland-cursor
 assets = [
     ["target/release/songpractice", "usr/bin/", "755"],
     ["assets/songpractice.desktop", "usr/share/applications/", "644"],
+    ["assets/fonts/Lato-OFL.txt", "usr/share/doc/songpractice/", "644"],
     ["assets/icon.png", "usr/share/icons/hicolor/64x64/apps/songpractice.png", "644"],
     ["assets/icon@2x.png", "usr/share/icons/hicolor/128x128/apps/songpractice.png", "644"],
     ["assets/icon.svg", "usr/share/icons/hicolor/scalable/apps/songpractice.svg", "644"],
