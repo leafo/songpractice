@@ -1171,9 +1171,16 @@ mod tests {
         assert!(screen.app.mix == mix && !screen.app.playing);
     }
 
+    fn sample_without_instrumentals() -> Song {
+        let mut song = Song::load(Path::new("sample_songs/old-dan-tucker.json")).unwrap();
+        song.instrumentals.clear();
+        song
+    }
+
     #[test]
     fn practice_aids_hide_cues_without_changing_playback() {
         let mut screen = Screen::new(vec2(960., 680.));
+        screen.app.songs[0] = Arc::new(sample_without_instrumentals());
         screen.app.seek(6.);
         screen.app.play(false);
         let mix = screen.app.mix;
@@ -1209,7 +1216,7 @@ mod tests {
     #[test]
     fn instrumental_keeps_karaoke_rows_stable_across_rests() {
         let mut screen = Screen::new(vec2(960., 680.));
-        let mut song = Song::load(Path::new("sample_songs/old-dan-tucker.json")).unwrap();
+        let mut song = sample_without_instrumentals();
         let first = song.lyrics[0].times[0];
         let second = song.lyrics[1].times[0];
         let rest = (song.lyrics[0].end() + second) / 2.;
@@ -1237,7 +1244,7 @@ mod tests {
     #[test]
     fn instrumental_guide_is_independent_during_vocals() {
         let mut screen = Screen::new(vec2(960., 680.));
-        let mut song = Song::load(Path::new("sample_songs/old-dan-tucker.json")).unwrap();
+        let mut song = sample_without_instrumentals();
         let start = song.lyrics[0].times[0];
         let word = song.lyrics[0].words[0].clone();
         song.instrumentals.push(song::Instrumental {
@@ -1287,6 +1294,7 @@ mod tests {
     #[test]
     fn sound_menu_changes_the_mix_while_shortcuts_keep_working() {
         let mut screen = Screen::new(vec2(960., 680.));
+        screen.app.songs[0] = Arc::new(sample_without_instrumentals());
         screen.key(Key::F2);
         assert!(screen.is_open(SOUND_MENU));
         screen.key(Key::Space);
