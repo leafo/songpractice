@@ -435,7 +435,7 @@ impl App {
             let sound = Tool {
                 name: "Sound",
                 text: if wide {
-                    self.mix.source_name()
+                    self.mix.source_name(!s.instrumentals.is_empty())
                 } else {
                     "Sound"
                 },

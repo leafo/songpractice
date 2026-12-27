@@ -58,14 +58,6 @@ impl Channel {
     }
 }
 
-// Recording, synth chords, vocal melody.
-const SOURCES: [(&str, [bool; 3]); 4] = [
-    ("Recording", [true, false, false]),
-    ("Recording + chords", [true, true, false]),
-    ("Chords only", [false, true, false]),
-    ("Chords + melody", [false, true, true]),
-];
-
 #[derive(Clone, Copy, PartialEq)]
 pub struct Mixer {
     pub recording: Channel,
@@ -146,49 +138,45 @@ impl Mixer {
         }
     }
 
-    fn sources(&self) -> [bool; 3] {
-        [self.recording, self.chords, self.melody].map(|c| c.enabled)
+    pub fn source_name(&self, has_instrumentals: bool) -> &'static str {
+        match (
+            self.recording.enabled,
+            self.chords.enabled,
+            self.melody.enabled,
+            has_instrumentals && self.instrumental.enabled,
+        ) {
+            (true, false, false, false) => "Recording only",
+            (false, true, true, guide) if guide == has_instrumentals => "Synth only",
+            (true, true, false, false) => "Recording + chords",
+            (false, true, false, false) => "Chords only",
+            (false, true, true, false) => "Chords + melody",
+            _ => "Custom mix",
+        }
     }
 
-    pub fn source_name(&self) -> &'static str {
-        if self.instrumental.enabled {
-            return "Custom mix";
+    fn select_sources(&mut self, synth: bool, has_instrumentals: bool) {
+        if synth && !self.chords_only() {
+            self.previous_sources = (self.recording.enabled, self.chords.enabled);
         }
-        SOURCES
-            .iter()
-            .find(|(_, on)| *on == self.sources())
-            .map_or("Custom mix", |(name, _)| name)
-    }
-
-    fn select_sources(&mut self, [recording, chords, melody]: [bool; 3]) {
-        // The C key restores the sources that were on before chords were isolated.
-        if !recording && chords {
-            if !self.chords_only() {
-                self.toggle_chords_only();
-            }
-        } else {
-            self.recording.enabled = recording;
-            self.chords.enabled = chords;
-        }
-        self.melody.enabled = melody;
-        self.instrumental.enabled = false;
+        self.recording.enabled = !synth;
+        self.chords.enabled = synth;
+        self.melody.enabled = synth;
+        self.instrumental.enabled = synth && has_instrumentals;
     }
 
     pub fn show(&mut self, ui: &mut Ui, has_instrumentals: bool) {
         ui.spacing_mut().item_spacing.y = 4.;
-        Grid::new("sources").spacing([6., 6.]).show(ui, |ui| {
-            for (i, (name, on)) in SOURCES.into_iter().enumerate() {
-                let (fill, ink) = if !self.instrumental.enabled && on == self.sources() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.;
+            for (name, synth) in [("Recording only", false), ("Synth only", true)] {
+                let (fill, ink) = if self.source_name(has_instrumentals) == name {
                     (Color32::from_rgb(32, 83, 81), MINT)
                 } else {
                     (GRID, WHITE)
                 };
                 let button = Button::new(RichText::new(name).color(ink)).fill(fill);
                 if ui.add_sized([177., 36.], button).clicked() {
-                    self.select_sources(on);
-                }
-                if i % 2 == 1 {
-                    ui.end_row();
+                    self.select_sources(synth, has_instrumentals);
                 }
             }
         });
@@ -215,6 +203,37 @@ impl Mixer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presets_only_switch_music_channels() {
+        let mut mix = Mixer::default();
+        mix.metronome.enabled = true;
+        mix.metronome.volume = 40;
+        mix.count.enabled = false;
+        mix.count.volume = 75;
+        mix.master.volume = 65;
+        mix.recording.volume = 80;
+        mix.chords.volume = 50;
+        mix.melody.volume = 30;
+        mix.instrumental.volume = 60;
+        let initial = mix;
+        mix.select_sources(true, true);
+        assert_eq!(mix.source_name(true), "Synth only");
+        assert!(mix.metronome == initial.metronome && mix.count == initial.count);
+        assert!(mix.master == initial.master);
+        let levels = mix.export_levels();
+        assert_eq!(
+            [
+                levels.recording,
+                levels.chords,
+                levels.melody,
+                levels.instrumental
+            ],
+            [0., 0.5, 0.3, 0.6]
+        );
+        mix.select_sources(false, true);
+        assert!(mix == initial);
+    }
 
     #[test]
     fn levels_survive_muting_and_chords_only() {

@@ -672,7 +672,7 @@ mod tests {
         let changing = frame(pointer(choice, false));
         let after = frame(vec![]);
         assert_eq!(app.index, 1);
-        for label in ["Play", "100%", "Recording", "BAR"] {
+        for label in ["Play", "100%", "Recording only", "BAR"] {
             assert_eq!(
                 changing.get(label),
                 Some(&initial[label]),
@@ -979,7 +979,10 @@ mod tests {
         screen.click_label("Instrumental");
         assert!(screen.app.mix.instrumental.enabled && !screen.app.mix.melody.enabled);
         assert!(screen.find("Reset mix").unwrap().bottom() <= screen.size.y);
-        screen.click_label("Recording");
+        screen.click_label("Recording only");
+        assert!(!screen.app.mix.instrumental.enabled);
+        screen.click_label("Synth only");
+        assert!(screen.app.mix.instrumental.enabled);
         screen.click_label("Reset mix");
         assert!(!screen.app.mix.instrumental.enabled);
     }
@@ -994,13 +997,16 @@ mod tests {
         screen.key(Key::L);
         assert!(screen.app.repeat);
         screen.click_label("Synth chords");
-        assert_eq!(screen.app.mix.source_name(), "Recording + chords");
+        assert_eq!(screen.app.mix.source_name(false), "Recording + chords");
         screen.click_label("Vocal melody");
-        assert_eq!(screen.app.mix.source_name(), "Custom mix");
-        screen.click_label("Chords only");
-        assert!(screen.app.mix.chords_only() && !screen.app.mix.melody.enabled);
+        assert_eq!(screen.app.mix.source_name(false), "Custom mix");
+        screen.click_label("Synth only");
+        assert_eq!(screen.app.mix.source_name(false), "Synth only");
+        assert!(!screen.app.mix.instrumental.enabled);
+        screen.click_label("Recording only");
+        assert_eq!(screen.app.mix.source_name(false), "Recording only");
         screen.key(Key::C);
-        assert_eq!(screen.app.mix.source_name(), "Recording + chords");
+        assert_eq!(screen.app.mix.source_name(false), "Chords only");
         screen.click_label("Reset mix");
         assert!(screen.app.mix == Mixer::default());
         assert!(screen.is_open(SOUND_MENU));
@@ -1193,7 +1199,7 @@ mod tests {
     }
     #[test]
     fn toolbar_fits_the_smallest_window() {
-        for (width, sound) in [(960., "Sound"), (1280., "Recording")] {
+        for (width, sound) in [(960., "Sound"), (1280., "Recording only")] {
             let mut screen = Screen::new(vec2(width, 680.));
             let play = screen.find("Play").unwrap();
             let sound = screen.find(sound).unwrap();
