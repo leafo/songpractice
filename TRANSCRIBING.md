@@ -15,6 +15,8 @@ The helper writes the decoded duration and relative audio path to `songs/artist-
 ## 2. Listen and map the performance
 
 - Listen to the entire recording, including the ending. Retry skipped clips with shorter windows and flag any passages you couldn't hear.
+- Identify the lead vocal by ear before consulting automated pitch estimates. Listen directly to each phrase for the starting pitch, melodic contour and sustained notes. Check how the singer varies each repeat.
+- Use pitch tracking and spectral analysis to check pitches, octaves and timing. If an estimate conflicts with what you hear, replay the passage at reduced speed without changing pitch. Check whether the tracker followed a guitar, backing harmony or overtone.
 - Mark the first downbeat, pickups, pauses, vocal entrances and instrumental breaks. Check the grid against drum and bass attacks throughout, especially across section changes. Anchor individual beats to preserve tempo drift.
 - Identify the sounding key and chords by ear. Check thirds and inversions against the bass. Use playable standard-tuning shapes and mention any simplifications, alternate tuning or capo assumptions.
 - The player labels keys as major and supports one meter per song with chord changes on whole beats. Flag any part of the arrangement that doesn't fit.
@@ -25,11 +27,13 @@ Use the [v1 format](#song-format-v1). Keep one bar or event per line.
 
 - Include all repeats and instrumental sections. Enter a held chord once. For drum-only passages, use `N.C.` with the shape `xxxxxx` to silence the chord guide.
 - Group lyrics into short phrases. Time each word and the final release of each line. Check every word against each performed repeat. If a pickup starts before the previous phrase ends, keep the full release of the earlier phrase. Check both highlights during the overlap and just after the release.
-- Trace the lead vocal in MIDI pitches. Check octaves against the voice, especially with doubled vocals or prominent guitar. Time notes independently of words because consonants can precede the sung pitch.
+- Encode the lead vocal in `notes` using MIDI pitches. Keep the melody recognizable and singable. Preserve deliberate changes of pitch within a syllable, but simplify brief slides, vibrato and incidental ornaments. Time notes independently of words because consonants can precede the sung pitch.
 - Use `instrumentals` for playable leads in intros, instrumental breaks and outros. Assume the guitarist is singing during vocal phrases. Leave out busy riffs under the voice and allow time to return to chords before each vocal pickup. Give each passage a short name and trace its main notes in concert pitch. Include repeats in instrumental passages, check the octave and distinguish new attacks from echoes. For a purely instrumental recording, leave `lyrics` and `notes` empty.
 - Check the note labels against the recording. In the mixer, enable Instrumental and mute the recording to audition the part alone.
 
 ## 4. Verify the chart
+
+For songs with vocals, synthesize the charted `notes` and listen to the guide mixed with the original recording through every vocal passage, including repeats. Keep both the singer and guide clearly audible. Check for wrong pitches or octaves, extra notes, missed changes and early or late entrances and releases. Correct discrepancies and replay each edited phrase with the guide.
 
 `--check` validates chart structure, timing order, chord shapes and decoded duration within 50 ms.
 
