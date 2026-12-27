@@ -9,7 +9,7 @@ playback to video file so you can easily share karaoke/practice sessions.
 Requires FFmpeg, run `cargo run` from repository root to start.
 
 By default the player loads `songs/` for chart files, but if it's not available
-the `` `sample_songs/` directory is used (which is provided in this repo). To
+the `sample_songs/` directory is used (which is provided in this repo). To
 use another directory, run `cargo run -- --library <directory>`.
 
 Video exports use the current key, capo, practice aids, and mixer channels,
