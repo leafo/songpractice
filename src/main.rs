@@ -811,6 +811,56 @@ mod tests {
     }
 
     #[test]
+    fn long_song_picker_scrolls_and_reopens_at_selection_in_both_views() {
+        let mut screen = Screen::new(vec2(960., 680.));
+        let songs = (1..=24)
+            .map(|i| {
+                let mut song = Song::load("sample_songs/old-dan-tucker.json".as_ref()).unwrap();
+                song.title = format!("Song {i}");
+                Arc::new(song)
+            })
+            .collect();
+        screen.app = App::new(songs);
+        screen.app.audio = Audio::disconnected();
+        for performing in [false, true] {
+            screen.app.performing = performing;
+            screen.app.index = 0;
+            let picker = screen
+                .frame(vec![])
+                .into_iter()
+                .find(|(label, _)| label == "Song 1")
+                .unwrap()
+                .1
+                .center();
+            screen.click(picker);
+            let row = screen.find("Song 3").unwrap();
+            assert!(screen.find("Song 24").is_none());
+            screen.frame(vec![
+                Event::PointerMoved(row.center()),
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Page,
+                    delta: vec2(0., -3.),
+                    phase: TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+            // Let egui finish smoothing the wheel event.
+            for _ in 0..12 {
+                screen.frame(vec![]);
+            }
+            let last = screen.find("Song 24").unwrap();
+            assert!(last.bottom() < screen.size.y);
+            screen.click(last.center());
+            assert_eq!(screen.app.index, 23);
+            assert!(!screen.is_open("song_menu"));
+            screen.frame(vec![]);
+            screen.click(picker);
+            assert_eq!(screen.find("Song 24"), Some(last));
+            screen.key(Key::Escape);
+        }
+    }
+
+    #[test]
     fn tempo_drag_previews_until_release_and_click_still_opens_presets() {
         let mut screen = Screen::new(vec2(960., 680.));
         screen.app.play(false);

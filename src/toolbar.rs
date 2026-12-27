@@ -16,6 +16,7 @@ const MENU_EDGE: Color32 = Color32::from_rgb(72, 97, 122);
 const SECTION: Color32 = Color32::from_rgb(34, 53, 74);
 const SECTION_NOW: Color32 = Color32::from_rgb(59, 83, 108);
 const HEIGHT: f32 = 40.;
+const SONG_ROW: f32 = 48.;
 const GAP: f32 = 8.;
 const SPEEDS: [usize; 10] = [40, 50, 60, 70, 75, 80, 90, 100, 110, 125];
 const PERFORM_KEYS: &[(&str, &str)] = &[
@@ -498,7 +499,24 @@ impl App {
             "song_menu",
             RectAlign::BOTTOM_START,
             300.,
-            |ui| self.song_menu(ui, selected),
+            |ui| {
+                const VISIBLE_ROWS: usize = 10;
+                ui.spacing_mut().item_spacing.y = 2.;
+                let stride = SONG_ROW + ui.spacing().item_spacing.y;
+                let visible = self.songs.len().min(VISIBLE_ROWS);
+                ui.set_height(stride * visible as f32 - ui.spacing().item_spacing.y);
+                let mut list = ScrollArea::vertical();
+                if song.clicked() {
+                    let first = self
+                        .index
+                        .saturating_sub(VISIBLE_ROWS / 2)
+                        .min(self.songs.len().saturating_sub(VISIBLE_ROWS));
+                    list = list.vertical_scroll_offset(first as f32 * stride);
+                }
+                list.show_rows(ui, SONG_ROW, self.songs.len(), |ui, rows| {
+                    self.song_rows(ui, rows, selected)
+                });
+            },
         );
     }
 
@@ -598,10 +616,11 @@ impl App {
         }
     }
 
-    fn song_menu(&self, ui: &mut Ui, selected: &mut usize) {
-        ui.spacing_mut().item_spacing.y = 2.;
-        for (i, song) in self.songs.iter().enumerate() {
-            let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 48.), Sense::click());
+    fn song_rows(&self, ui: &mut Ui, rows: std::ops::Range<usize>, selected: &mut usize) {
+        for i in rows {
+            let song = &self.songs[i];
+            let (r, res) =
+                ui.allocate_exact_size(vec2(ui.available_width(), SONG_ROW), Sense::click());
             res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &song.title));
             let current = i == self.index;
             if current || res.hovered() || res.has_focus() {
