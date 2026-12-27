@@ -73,14 +73,22 @@ impl Synth {
     }
 
     pub fn render_melody(&self, offset: usize, out: &mut [f32]) {
-        Self::render_notes(&self.melody, offset, out);
+        Self::render_notes(&self.melody, offset, out, |phase| {
+            0.75 * phase.sin()
+                + 0.54 * (2. * phase).sin()
+                + 0.32 * (3. * phase).sin()
+                + 0.21 * (4. * phase).sin()
+                + 0.13 * (5. * phase).sin()
+        });
     }
 
     pub fn render_instrumental(&self, offset: usize, out: &mut [f32]) {
-        Self::render_notes(&self.instrumental, offset, out);
+        Self::render_notes(&self.instrumental, offset, out, |phase| {
+            phase.sin() + 0.15 * (3. * phase).sin()
+        });
     }
 
-    fn render_notes(notes: &[Note], offset: usize, out: &mut [f32]) {
+    fn render_notes(notes: &[Note], offset: usize, out: &mut [f32], waveform: impl Fn(f32) -> f32) {
         out.fill(0.);
         let frames = out.as_chunks_mut::<2>().0;
         let limit = offset + frames.len();
@@ -96,7 +104,7 @@ impl Synth {
                 let left = (note.end - from - i) as f32 / RATE as f32;
                 let envelope = (t / 0.012).min(left / 0.025).min(1.);
                 let phase = std::f32::consts::TAU * note.hz * t;
-                let tone = 0.24 * envelope * (phase.sin() + 0.15 * (3. * phase).sin());
+                let tone = 0.24 * envelope * waveform(phase);
                 for v in pair {
                     *v += tone;
                 }
@@ -150,6 +158,37 @@ mod tests {
         for (hz, expected) in notes.iter().zip([110., 164.81, 220., 277.18, 329.63]) {
             assert!((hz - expected).abs() < 0.01);
         }
+    }
+
+    #[test]
+    fn vocal_and_instrumental_guides_have_distinct_harmonics() {
+        let mut song = Song::load("sample_songs/old-dan-tucker.json".as_ref()).unwrap();
+        song.notes = vec![(0., 0.5, 69)];
+        song.instrumentals = vec![crate::song::Instrumental {
+            name: "Lead".into(),
+            notes: song.notes.clone(),
+        }];
+        let synth = Synth::new(&song, 0., 0.5, RATE as f64);
+        // Measure 44 full cycles of A4 after the attack, on the left channel.
+        let start = RATE / 10;
+        let mut out = vec![0.; start * 2];
+        let check = |out: &[f32], expected: [f32; 5]| {
+            for (i, weight) in expected.into_iter().enumerate() {
+                let omega = std::f32::consts::TAU * 440. * (i + 1) as f32 / RATE as f32;
+                let projection: f32 = out
+                    .iter()
+                    .step_by(2)
+                    .enumerate()
+                    .map(|(j, sample)| sample * (omega * j as f32).sin())
+                    .sum();
+                let amplitude = 2. * projection / start as f32;
+                assert!((amplitude - 0.24 * weight).abs() < 0.0001);
+            }
+        };
+        synth.render_melody(start, &mut out);
+        check(&out, [0.75, 0.54, 0.32, 0.21, 0.13]);
+        synth.render_instrumental(start, &mut out);
+        check(&out, [1., 0., 0.15, 0., 0.]);
     }
 
     #[test]

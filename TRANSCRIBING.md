@@ -26,7 +26,7 @@ Use the [v1 format](#song-format-v1). Keep one bar or event per line.
 - Include all repeats and instrumental sections. Enter a held chord once. For drum-only passages, use `N.C.` with the shape `xxxxxx` to silence the chord guide.
 - Group lyrics into short phrases. Time each word and the final release of each line. Check every word against each performed repeat. If a pickup starts before the previous phrase ends, keep the full release of the earlier phrase. Check both highlights during the overlap and just after the release.
 - Trace the lead vocal in MIDI pitches. Check octaves against the voice, especially with doubled vocals or prominent guitar. Time notes independently of words because consonants can precede the sung pitch.
-- Put playable instrumental leads in `instrumentals`. Give each passage a short name and trace its main notes in concert pitch. Include repeats, check the octave and distinguish new attacks from echoes. Keep the vocal track independent where the parts overlap. For a purely instrumental recording, leave `lyrics` and `notes` empty.
+- Use `instrumentals` for playable leads in intros, instrumental breaks and outros. Assume the guitarist is singing during vocal phrases. Leave out busy riffs under the voice and allow time to return to chords before each vocal pickup. Give each passage a short name and trace its main notes in concert pitch. Include repeats in instrumental passages, check the octave and distinguish new attacks from echoes. For a purely instrumental recording, leave `lyrics` and `notes` empty.
 - Check the note labels against the recording. In the mixer, enable Instrumental and mute the recording to audition the part alone.
 
 ## 4. Verify the chart
