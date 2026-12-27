@@ -19,6 +19,7 @@ The helper writes the decoded duration and relative audio path to `songs/artist-
 - Use pitch tracking and spectral analysis to check pitches, octaves and timing. If an estimate conflicts with what you hear, replay the passage at reduced speed without changing pitch. Check whether the tracker followed a guitar, backing harmony or overtone.
 - Mark the first downbeat, pickups, pauses, vocal entrances and instrumental breaks. Check the grid against drum and bass attacks throughout, especially across section changes. Anchor individual beats to preserve tempo drift.
 - Identify the sounding key and chords by ear. Check thirds and inversions against the bass. Use playable standard-tuning shapes and mention any simplifications, alternate tuning or capo assumptions.
+- Leave the capo off by default. Only set a capo if the original arrangement is very difficult to play without one. Common barre chords alone don't warrant a capo.
 - The player labels keys as major and supports one meter per song with chord changes on whole beats. Flag any part of the arrangement that doesn't fit.
 
 ## 3. Encode the arrangement

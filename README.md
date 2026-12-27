@@ -2,23 +2,19 @@
 
 <img src="assets/icon@2x.png" width="64" height="64" alt="Song Practice icon">
 
-A karaoke-style tool I'm making to practice guitar. It shows chords, lyrics, and vocal notes in sync with a recording.
+A karaoke-style tool I'm making to practice guitar. It shows chords, lyrics,
+and vocal notes in sync with a recording. It also supports exporting a song's
+playback to video file so you can easily share karaoke/practice sessions.
 
-Install FFmpeg and run `cargo run` from the repository root.
+Requires FFmpeg, run `cargo run` from repository root to start.
 
-The player loads `songs/` if it contains a JSON chart and falls back to `sample_songs/` otherwise. To choose another directory, run `cargo run -- --library <directory>`.
+By default the player loads `songs/` for chart files, but if it's not available
+the `` `sample_songs/` directory is used (which is provided in this repo). To
+use another directory, run `cargo run -- --library <directory>`.
 
-Press **Tab** or choose **More → View → Perform** for a silent chord sheet. Read down each column, then across. Adjust text size, columns, and chord diagrams in the toolbar. Switching back to Practice leaves playback paused.
-
-In **More**, click **Key** to pick the nearest version of a key, or drag **Transpose** up or down by up to 12 semitones. This shifts the recording, synth parts, and chord sheet while preserving tempo.
-
-**Capo** changes guitar shapes independently. To take a song from A to G, set Transpose to −2. Use capo 0 for G shapes or capo 2 for F shapes. The app remembers both settings per song until you quit. **Reset to chart** restores the original key and capo.
-
-**More → Export MP4** uses the current key, capo, practice aids, and mixer channels, including the count-in. Exports always play at normal speed and ignore master volume and mute.
-
-## Adding songs
-
-Follow the [transcription guide](TRANSCRIBING.md) to create a chart in `songs/`. Set `"capo": 2` for a default capo at fret 2, or omit it for no capo. Write chord symbols, vocal notes and instrumental parts at concert pitch. Restart the player to load the chart.
+Video exports use the current key, capo, practice aids, and mixer channels,
+including the count-in. Exports always play at normal speed and ignore master
+volume and mute.
 
 ## Checking charts and playback
 
