@@ -298,21 +298,18 @@ struct PitchRows {
 }
 
 impl PitchRows {
-    fn new<'a>(
-        passages: impl Iterator<Item = &'a crate::song::PitchPassage>,
-        from: f64,
-        to: f64,
-    ) -> Self {
-        // Ease each passage in just before it scrolls into view and out after
-        // it leaves. Derive everything from recording time for seeks and exports.
+    fn new(passages: &[crate::song::PitchPassage], from: f64, to: f64) -> Self {
+        // Ease between passages, holding the first grid through the intro
+        // and the last through the outro, including when they are the same.
         let mut weights = [0_f32; 128];
-        for (index, part) in passages.enumerate() {
-            // The opening grid is already in place during the count-in and intro.
-            let distance = if index == 0 {
-                from - part.end
+        for (index, part) in passages.iter().enumerate() {
+            let before = if index == 0 { 0. } else { part.start - to };
+            let after = if index + 1 == passages.len() {
+                0.
             } else {
-                (part.start - to).max(from - part.end)
+                from - part.end
             };
+            let distance = before.max(after);
             if distance >= 0.6 {
                 continue;
             }
@@ -524,7 +521,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
         &timeline.all_passages
     };
     let rows = PitchRows::new(
-        passages.iter(),
+        passages,
         s.time(q + f64::from((65. - HEAD) / px)),
         s.time(q + f64::from((1280. - HEAD) / px)),
     );
@@ -975,7 +972,7 @@ mod tests {
                 pitches: vec![48, 60],
             },
         ];
-        let rows = |from, to| PitchRows::new(parts.iter(), from, to);
+        let rows = |from, to| PitchRows::new(&parts, from, to);
         let high = rows(2., 8.);
         assert_eq!(high.offsets, rows(4., 10.).offsets);
         assert_eq!(high.weights[48], 0.);
@@ -988,23 +985,27 @@ mod tests {
         let low = rows(11., 17.);
         assert_eq!(low.weights[84], 0.);
         assert_eq!(low.offsets[48], high.offsets[72]);
-        assert!(rows(22., 25.).labels(188., &[false; 128], "C").is_empty());
+        for from in [20.3, 22., 60.] {
+            let outro = rows(from, from + 4.);
+            assert_eq!(outro.weights, low.weights);
+            assert_eq!(outro.offsets, low.offsets);
+        }
     }
 
     #[test]
-    fn opening_grid_is_stable_before_the_first_note() {
+    fn single_grid_is_stable_through_intro_and_outro() {
         let part = crate::song::PitchPassage {
             start: 20.,
             end: 30.,
             pitches: vec![60, 64, 67],
         };
-        let rows = |t| PitchRows::new(std::iter::once(&part), t, t + 4.);
+        let rows = |t| PitchRows::new(std::slice::from_ref(&part), t, t + 4.);
         let first = rows(20.);
-        for t in [-6., 0., 15.7, 16.] {
-            let intro = rows(t);
-            assert_eq!(intro.weights, first.weights);
-            assert_eq!(intro.offsets, first.offsets);
-            assert_eq!(intro.labels(188., &[false; 128], "C").len(), 3);
+        for t in [-6., 0., 15.7, 16., 30.3, 60.] {
+            let grid = rows(t);
+            assert_eq!(grid.weights, first.weights);
+            assert_eq!(grid.offsets, first.offsets);
+            assert_eq!(grid.labels(188., &[false; 128], "C").len(), 3);
         }
     }
 
@@ -1025,7 +1026,7 @@ mod tests {
         ];
         let parts = &song.timeline().all_passages;
         assert_eq!(parts.len(), 2);
-        let rows = |t| PitchRows::new(parts.iter(), t, t + 4.);
+        let rows = |t| PitchRows::new(&parts, t, t + 4.);
         let first = rows(1.);
         assert_eq!(first.weights[46], 1.);
         assert_eq!(first.weights[86], 0.);
@@ -1042,7 +1043,7 @@ mod tests {
             end: 5.,
             pitches: vec![54, 56, 57, 59, 60, 61],
         };
-        let rows = PitchRows::new(std::iter::once(&part), 0., 3.);
+        let rows = PitchRows::new(std::slice::from_ref(&part), 0., 3.);
         let guides = rows.labels(188., &[false; 128], "A");
         assert!(guides.iter().any(|&(m, _)| m == 61));
         assert!(!guides.iter().any(|&(m, _)| m == 60));
@@ -1066,7 +1067,7 @@ mod tests {
             end: 5.,
             pitches: (44..=86).collect(),
         };
-        let rows = PitchRows::new(std::iter::once(&part), 0., 3.);
+        let rows = PitchRows::new(std::slice::from_ref(&part), 0., 3.);
         let mut visible = [false; 128];
         visible[59] = true;
         visible[61] = true;
