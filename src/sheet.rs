@@ -48,11 +48,11 @@ struct SheetLayout {
     items: Vec<Item>,
 }
 
-struct Item {
-    pos: Pos2,
-    text: String,
-    size: f32,
-    color: Color32,
+pub struct Item {
+    pub pos: Pos2,
+    pub text: String,
+    pub size: f32,
+    pub color: Color32,
 }
 
 impl Sheet {
@@ -155,13 +155,13 @@ impl Sheet {
 
 // Keep a chord and its word together when wrapping. A change after the last
 // word gets its own slot, so a turnaround never lands on the next lyric.
-#[derive(Default)]
-struct Token<'a> {
-    word: &'a str,
-    chords: Vec<String>,
+#[derive(Clone, Default)]
+pub struct Token<'a> {
+    pub word: &'a str,
+    pub chords: Vec<String>,
 }
 
-fn section_lines<'a>(
+pub fn section_lines<'a>(
     song: &'a Song,
     guitar: &'a Guitar,
     section: usize,
@@ -239,18 +239,52 @@ fn section_lines<'a>(
 }
 
 #[derive(Default)]
-struct Row {
-    items: Vec<Item>,
-    height: f32,
+pub struct Row {
+    pub items: Vec<Item>,
+    pub height: f32,
 }
 
-fn measure(p: &Painter, text: &str, size: f32) -> f32 {
+// Line heights as multiples of the font size.
+pub struct Spacing {
+    pub chords: f32,
+    pub words: f32,
+    // Below a row of chords without words.
+    pub bars: f32,
+}
+
+const SPACING: Spacing = Spacing {
+    chords: 1.1,
+    words: 1.6,
+    bars: 0.52,
+};
+
+// The lines of each section, including short pickups into it.
+pub fn lines_by_section(song: &Song) -> Vec<Vec<&Line>> {
+    let mut sections = vec![vec![]; song.sections.len()];
+    let mut section = 0;
+    for line in &song.lyrics {
+        let pickup = ((line.end() - line.times[0]) * 0.47).min(1.35);
+        section = section.max(song.section(line.times[0] + pickup));
+        sections[section].push(line);
+    }
+    sections
+}
+
+pub fn measure(p: &Painter, text: &str, size: f32) -> f32 {
     p.layout_no_wrap(text.to_owned(), FontId::proportional(size), WHITE)
         .size()
         .x
 }
 
-fn wrap(p: &Painter, tokens: Vec<Token>, font: f32, width: f32, rows: &mut Vec<Row>) {
+// `measure` gives the width of a text at a font size.
+pub fn wrap(
+    measure: &impl Fn(&str, f32) -> f32,
+    spacing: &Spacing,
+    tokens: Vec<Token>,
+    font: f32,
+    width: f32,
+    rows: &mut Vec<Row>,
+) {
     let mut row = Row::default();
     let mut x = 0f32;
     let mut right = 0f32;
@@ -260,13 +294,18 @@ fn wrap(p: &Painter, tokens: Vec<Token>, font: f32, width: f32, rows: &mut Vec<R
         }
         let chords = row.items.iter().any(|item| item.color == MINT);
         let words = row.items.iter().any(|item| item.color == WHITE);
-        let offset = if chords { font * 1.1 } else { 0. };
+        let offset = if chords { font * spacing.chords } else { 0. };
         for item in &mut row.items {
             if item.color == WHITE {
                 item.pos.y += offset;
             }
         }
-        row.height = offset + if words { font * 1.6 } else { font * 0.52 };
+        row.height = offset
+            + if words {
+                font * spacing.words
+            } else {
+                font * spacing.bars
+            };
         rows.push(std::mem::take(row));
     };
     for token in tokens {
@@ -274,8 +313,8 @@ fn wrap(p: &Painter, tokens: Vec<Token>, font: f32, width: f32, rows: &mut Vec<R
         for i in 0..token.chords.len().max(1) {
             let word = if i == 0 { token.word } else { "" };
             let chord = token.chords.get(i).map_or("", String::as_str);
-            let mut word_width = measure(p, word, font);
-            let chord_width = measure(p, chord, font * 0.91);
+            let mut word_width = measure(word, font);
+            let chord_width = measure(chord, font * 0.91);
             if !chord.is_empty() {
                 x = x.max(right);
             }
@@ -329,18 +368,11 @@ impl SheetLayout {
         let header = layout.header(p, song, guitar, left, span);
         let mut col = 0;
         let mut y = header;
-        let mut sections = vec![vec![]; song.sections.len()];
-        let mut section = 0;
-        for line in &song.lyrics {
-            // Include short pickups with the section they lead into.
-            let pickup = ((line.end() - line.times[0]) * 0.47).min(1.35);
-            section = section.max(song.section(line.times[0] + pickup));
-            sections[section].push(line);
-        }
-        for (i, lines) in sections.iter().enumerate() {
+        for (i, lines) in lines_by_section(song).iter().enumerate() {
             let mut rows = Vec::new();
             for tokens in section_lines(song, guitar, i, lines) {
-                wrap(p, tokens, font, width, &mut rows);
+                let measure = |text: &str, size| measure(p, text, size);
+                wrap(&measure, &SPACING, tokens, font, width, &mut rows);
             }
             let heading = font * 1.4;
             let total = heading + rows.iter().map(|r| r.height).sum::<f32>();

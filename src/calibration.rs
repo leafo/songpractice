@@ -130,7 +130,11 @@ impl Calibration {
         let (title, text) = match self.step {
             Step::Sound => (
                 "1. Tap to the click",
-                "Press Space or tap the screen each time you hear the click.",
+                if cfg!(feature = "sdl-host") {
+                    "Press A or tap the screen each time you hear the click."
+                } else {
+                    "Press Space or tap the screen each time you hear the click."
+                },
             ),
             Step::Flash => (
                 "2. Tap to the flash",
@@ -163,7 +167,9 @@ impl Calibration {
                 });
                 ui.add_space(20.);
                 let save = Button::new(RichText::new("Save").size(18.).color(BG)).fill(MINT);
-                if ui.add_sized([180., 44.], save).clicked() {
+                // The handheld's A button.
+                let enter = cfg!(feature = "sdl-host") && ui.input(|i| i.key_pressed(Key::Enter));
+                if ui.add_sized([180., 44.], save).clicked() || enter {
                     action = Some(Action::Save(self.delay));
                 }
                 ui.add_space(8.);

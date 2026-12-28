@@ -3,6 +3,8 @@ mod calibration;
 mod export;
 mod guitar;
 #[cfg(feature = "sdl-host")]
+mod handheld;
+#[cfg(feature = "sdl-host")]
 mod host_sdl;
 mod library;
 mod mixer;
@@ -583,6 +585,17 @@ impl App {
             },
         );
     }
+    fn select_song(&mut self, index: usize) {
+        self.pause();
+        self.index = index;
+        self.grid_drag = None;
+        self.clock = Clock::default();
+        self.repeat = false;
+        self.resume = false;
+        self.a = 1;
+        self.b = self.songs[index].sections.get(1).map_or(1, |x| x.0 - 1);
+        self.error.clear();
+    }
     fn switch_view(&mut self, ctx: &Context) {
         self.pause();
         self.grid_drag = None;
@@ -650,15 +663,7 @@ impl App {
                 }
                 // Finish the old song's entire frame before switching the transport and view together.
                 if selected != self.index {
-                    self.pause();
-                    self.index = selected;
-                    self.grid_drag = None;
-                    self.clock = Clock::default();
-                    self.repeat = false;
-                    self.resume = false;
-                    self.a = 1;
-                    self.b = self.songs[selected].sections.get(1).map_or(1, |x| x.0 - 1);
-                    self.error.clear();
+                    self.select_song(selected);
                     ui.ctx().request_repaint();
                 }
             });

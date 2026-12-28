@@ -179,6 +179,21 @@ impl Window {
         }
     }
 
+    #[cfg(feature = "sdl-host")]
+    pub fn app(&mut self) -> Option<&mut App> {
+        match &mut self.state {
+            State::Ready(app) => Some(app),
+            State::Problem(..) => None,
+        }
+    }
+
+    #[cfg(feature = "sdl-host")]
+    pub fn check_again(&mut self, ctx: &Context) {
+        if let State::Problem(..) = self.state {
+            self.open(ctx, true);
+        }
+    }
+
     pub fn close(&mut self) {
         if let State::Ready(app) = &mut self.state {
             app.finish_timing();

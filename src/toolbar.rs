@@ -10,12 +10,12 @@ pub const AIDS_MENU: &str = "practice_aids";
 pub const SOUND_MENU: &str = "sound_menu";
 pub const SHORTCUTS_MENU: &str = "shortcuts_menu";
 
-const MINT_FILL: Color32 = Color32::from_rgb(32, 83, 81);
-const GOLD_FILL: Color32 = Color32::from_rgb(84, 69, 43);
+pub const MINT_FILL: Color32 = Color32::from_rgb(32, 83, 81);
+pub const GOLD_FILL: Color32 = Color32::from_rgb(84, 69, 43);
 const MENU_FILL: Color32 = Color32::from_rgb(30, 48, 69);
 const MENU_EDGE: Color32 = Color32::from_rgb(72, 97, 122);
-const SECTION: Color32 = Color32::from_rgb(34, 53, 74);
-const SECTION_NOW: Color32 = Color32::from_rgb(59, 83, 108);
+pub const SECTION: Color32 = Color32::from_rgb(34, 53, 74);
+pub const SECTION_NOW: Color32 = Color32::from_rgb(59, 83, 108);
 const HEIGHT: f32 = 40.;
 const SONG_ROW: f32 = 48.;
 const GAP: f32 = 8.;
@@ -409,7 +409,7 @@ pub fn toggle_fullscreen(ctx: &Context) {
     ));
 }
 
-fn section_bars(s: &Song, i: usize) -> (usize, usize) {
+pub fn section_bars(s: &Song, i: usize) -> (usize, usize) {
     (
         s.sections[i].0,
         s.sections.get(i + 1).map_or(s.bars(), |next| next.0 - 1),

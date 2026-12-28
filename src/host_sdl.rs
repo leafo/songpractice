@@ -1,9 +1,18 @@
-// The window for handhelds without X11 or Wayland. The firmware's SDL2 opens the screen
-// and reads the touchscreen, and egui draws with OpenGL ES.
-use crate::{library, view};
+// The windows for handhelds without X11 or Wayland. The firmware's SDL2 opens the screens
+// and reads the touchscreen and buttons, and egui draws with OpenGL ES.
+use crate::{
+    handheld::{Handheld, Press},
+    library, view,
+};
 use anyhow::{Result, anyhow};
 use egui::{Context, Event, Modifiers, PointerButton, Pos2, Rect, TouchPhase, Vec2, pos2, vec2};
-use sdl2::{event::Event as Sdl, mouse::MouseButton};
+use sdl2::{
+    VideoSubsystem,
+    controller::{Axis, Button},
+    event::Event as Sdl,
+    mouse::MouseButton,
+    video::{GLContext, Window},
+};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -12,81 +21,90 @@ use std::{
 
 // How often to look for input while nothing moves on screen.
 const POLL: Duration = Duration::from_millis(16);
+// How often to follow the sound while the screens don't move.
+const FOLLOW: Duration = Duration::from_millis(50);
+// SDL replaces a window's surface at its first swap and loses that frame.
+const FIRST_FRAMES: u8 = 3;
 
-pub fn run(open: impl FnOnce(&Context) -> library::Window) -> Result<()> {
-    let error = |e: String| anyhow!(e);
-    // Touches arrive as touches, and not a second time as a mouse.
-    sdl2::hint::set("SDL_TOUCH_MOUSE_EVENTS", "0");
-    let sdl = sdl2::init().map_err(error)?;
-    let video = sdl.video().map_err(error)?;
-    let attr = video.gl_attr();
-    attr.set_context_profile(sdl2::video::GLProfile::GLES);
-    attr.set_context_version(2, 0);
-    attr.set_double_buffer(true);
-    attr.set_depth_size(0);
-    let mut builder = video.window("Song Practice", 1024, 768);
-    builder.opengl();
-    // With two screens, the second one is the touchscreen.
-    if video.current_video_driver() == "KMSDRM" {
-        if video.num_video_displays().map_err(error)? > 1 {
-            let bounds = video.display_bounds(1).map_err(error)?;
-            builder.position(bounds.x(), bounds.y());
-        }
-        builder.fullscreen_desktop();
-    }
-    let window = builder.build()?;
-    let _gl_context = window.gl_create_context().map_err(error)?;
-    if let Err(e) = video.gl_set_swap_interval(1) {
-        eprintln!("No vertical sync: {e}");
-    }
-    // SDL owns the current context for the lifetime of the painter.
-    let gl = Arc::new(unsafe {
-        egui_glow::glow::Context::from_loader_function(|s| video.gl_get_proc_address(s).cast())
-    });
-    let mut painter = egui_glow::Painter::new(gl, "", None, false).map_err(|e| anyhow!("{e}"))?;
-    let ctx = Context::default();
-    view::setup(&ctx);
-    // Mesa 25.0 on the Mali-G52 is slow with the small triangles of smoothed edges.
-    ctx.tessellation_options_mut(|o| o.feathering = false);
-    let mut app = open(&ctx);
-    let mut pump = sdl.event_pump().map_err(error)?;
-    let mut pointer = Pointer::default();
+fn sdl_error(e: String) -> anyhow::Error {
+    anyhow!(e)
+}
+
+struct Screen {
+    window: Window,
+    ctx: Context,
+    painter: Option<egui_glow::Painter>,
+    // Frames to draw whether or not the interface asks.
+    owed: u8,
+    due: Instant,
+    // The time the last frame took without waiting for the screen, in seconds.
+    work: Option<f32>,
     // A PPM file to write whenever it doesn't exist. Deleting it takes another.
-    let mut screenshot = std::env::var_os("SONGPRACTICE_SCREENSHOT").map(PathBuf::from);
-    let started = Instant::now();
-    let mut due = started;
-    let mut work = None;
-    'frames: loop {
-        let (w, h) = window.drawable_size();
-        let pixels = vec2(w as f32, h as f32);
-        let mut events = Vec::new();
-        loop {
-            for event in pump.poll_iter() {
-                if matches!(event, Sdl::Quit { .. }) {
-                    break 'frames;
-                }
-                pointer.translate(event, pixels, &mut events);
-            }
-            let now = Instant::now();
-            if !events.is_empty() || now >= due {
-                break;
-            }
-            std::thread::sleep(POLL.min(due - now));
+    screenshot: Option<PathBuf>,
+}
+
+impl Screen {
+    fn open(video: &VideoSubsystem, display: Option<i32>) -> Result<Self> {
+        let mut builder = video.window("Song Practice", 1024, 768);
+        builder.opengl();
+        if let Some(display) = display {
+            let bounds = video.display_bounds(display).map_err(sdl_error)?;
+            builder
+                .position(bounds.x(), bounds.y())
+                .fullscreen_desktop();
         }
+        let ctx = Context::default();
+        view::setup(&ctx);
+        // Mesa 25.0 on the Mali-G52 is slow with the small triangles of smoothed edges.
+        ctx.tessellation_options_mut(|o| o.feathering = false);
+        Ok(Self {
+            window: builder.build()?,
+            ctx,
+            painter: None,
+            owed: FIRST_FRAMES,
+            due: Instant::now(),
+            work: None,
+            screenshot: None,
+        })
+    }
+
+    fn pixels(&self) -> Vec2 {
+        let (w, h) = self.window.drawable_size();
+        vec2(w as f32, h as f32)
+    }
+
+    fn wants_drawing(&self) -> bool {
+        self.owed > 0 || self.due <= Instant::now()
+    }
+
+    fn draw(
+        &mut self,
+        gl: &GLContext,
+        time: f64,
+        events: Vec<Event>,
+        show: impl FnMut(&mut egui::Ui),
+    ) -> Result<()> {
+        self.window.gl_make_current(gl).map_err(sdl_error)?;
+        let Some(painter) = &mut self.painter else {
+            return Ok(());
+        };
         let frame = Instant::now();
+        self.owed = self.owed.saturating_sub(1);
+        let (w, h) = self.window.drawable_size();
+        let size = vec2(w as f32, h as f32) / self.ctx.pixels_per_point();
         let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, pixels)),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
             max_texture_side: Some(painter.max_texture_side()),
-            time: Some(started.elapsed().as_secs_f64()),
+            time: Some(time),
             events,
             ..Default::default()
         };
-        let mut output = ctx.run_ui(input, |ui| app.show(ui, work));
+        let mut output = self.ctx.run_ui(input, show);
         let delay = output
             .viewport_output
             .get(&egui::ViewportId::ROOT)
             .map_or(Duration::ZERO, |v| v.repaint_delay);
-        let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+        let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
         painter.clear([w, h], [0., 0., 0., 1.]);
         painter.paint_and_update_textures(
             [w, h],
@@ -94,20 +112,141 @@ pub fn run(open: impl FnOnce(&Context) -> library::Window) -> Result<()> {
             &primitives,
             &mut output.textures_delta,
         );
-        work = Some(frame.elapsed().as_secs_f32());
-        if let Some(path) = &screenshot
+        self.work = Some(frame.elapsed().as_secs_f32());
+        if let Some(path) = &self.screenshot
             && !path.exists()
-            && let Err(e) = save_screen(&painter, w, h, path)
+            && let Err(e) = save_screen(painter, w, h, path)
         {
             eprintln!("Could not save {}: {e}", path.display());
-            screenshot = None;
+            self.screenshot = None;
         }
-        window.gl_swap_window();
+        self.window.gl_swap_window();
         // egui asks for a repaint "never" as a very long delay.
-        due = Instant::now() + delay.min(Duration::from_secs(3600));
+        self.due = Instant::now() + delay.min(Duration::from_secs(3600));
+        Ok(())
     }
-    app.close();
-    painter.destroy();
+}
+
+pub fn run(open: impl FnOnce(&Context) -> library::Window) -> Result<()> {
+    // Touches arrive as touches, and not a second time as a mouse.
+    sdl2::hint::set("SDL_TOUCH_MOUSE_EVENTS", "0");
+    let sdl = sdl2::init().map_err(sdl_error)?;
+    let video = sdl.video().map_err(sdl_error)?;
+    let attr = video.gl_attr();
+    attr.set_context_profile(sdl2::video::GLProfile::GLES);
+    attr.set_context_version(2, 0);
+    attr.set_double_buffer(true);
+    attr.set_depth_size(0);
+    // With two screens, the second one is the touchscreen.
+    let displays = if video.current_video_driver() == "KMSDRM" {
+        video.num_video_displays().map_err(sdl_error)?
+    } else {
+        0
+    };
+    let (mut touchscreen, mut top) = match displays {
+        0 => (Screen::open(&video, None)?, None),
+        1 => (Screen::open(&video, Some(0))?, None),
+        _ => {
+            let top = Screen::open(&video, Some(0))?;
+            (Screen::open(&video, Some(1))?, Some(top))
+        }
+    };
+    let gl = touchscreen.window.gl_create_context().map_err(sdl_error)?;
+    if let Err(e) = video.gl_set_swap_interval(1) {
+        eprintln!("No vertical sync: {e}");
+    }
+    // SDL owns the current context for the lifetime of the painters.
+    let glow = Arc::new(unsafe {
+        egui_glow::glow::Context::from_loader_function(|s| video.gl_get_proc_address(s).cast())
+    });
+    for screen in [Some(&mut touchscreen), top.as_mut()].into_iter().flatten() {
+        let painter = egui_glow::Painter::new(glow.clone(), "", None, false);
+        screen.painter = Some(painter.map_err(|e| anyhow!("{e}"))?);
+    }
+    if let Some(path) = std::env::var_os("SONGPRACTICE_SCREENSHOT").map(PathBuf::from) {
+        if let Some(top) = &mut top {
+            top.screenshot = Some(path.with_extension("top.ppm"));
+        }
+        touchscreen.screenshot = Some(path);
+    }
+
+    let mut app = Handheld::new(open(top.as_ref().map_or(&touchscreen.ctx, |top| &top.ctx)));
+    let controllers = sdl.game_controller().map_err(sdl_error)?;
+    let mut opened = Vec::new();
+    let mut pump = sdl.event_pump().map_err(sdl_error)?;
+    let mut pointer = Pointer::default();
+    let mut pad = Pad::default();
+    let started = Instant::now();
+    'frames: loop {
+        let pixels = touchscreen.pixels();
+        let mut events = Vec::new();
+        let mut presses = Vec::new();
+        let mut due = touchscreen.due;
+        if let Some(top) = &top {
+            due = due.min(top.due);
+            if app.playing() {
+                due = due.min(Instant::now() + FOLLOW);
+            }
+            if touchscreen.owed + top.owed > 0 {
+                due = Instant::now();
+            }
+        }
+        loop {
+            for event in pump.poll_iter() {
+                match event {
+                    Sdl::Quit { .. } => break 'frames,
+                    Sdl::ControllerDeviceAdded { which, .. } => match controllers.open(which) {
+                        Ok(controller) => opened.push(controller),
+                        Err(e) => eprintln!("Could not open the gamepad: {e}"),
+                    },
+                    _ => {}
+                }
+                presses.extend(pad.translate(&event, Instant::now()));
+                pointer.translate(event, pixels, &mut events);
+            }
+            let now = Instant::now();
+            presses.extend(pad.repeat(now));
+            if !events.is_empty() || !presses.is_empty() || now >= due {
+                break;
+            }
+            std::thread::sleep(POLL.min(due - now));
+        }
+        let time = started.elapsed().as_secs_f64();
+        let scale = touchscreen.ctx.pixels_per_point();
+        for event in &mut events {
+            if let Event::PointerMoved(pos)
+            | Event::PointerButton { pos, .. }
+            | Event::Touch { pos, .. } = event
+            {
+                *pos = (pos.to_vec2() / scale).to_pos2();
+            }
+        }
+        let Some(top) = &mut top else {
+            let work = touchscreen.work;
+            touchscreen.draw(&gl, time, events, |ui| app.window.show(ui, work))?;
+            continue;
+        };
+        let input = !events.is_empty() || !presses.is_empty();
+        for press in presses {
+            app.press(press, &touchscreen.ctx);
+        }
+        app.update(&top.ctx, top.work, pointer.finger.is_some());
+        if app.bottom_changed() || input || touchscreen.wants_drawing() {
+            touchscreen.draw(&gl, time, events, |ui| app.bottom(ui))?;
+        }
+        if app.quit {
+            break;
+        }
+        if input || top.wants_drawing() {
+            top.draw(&gl, time, vec![], |ui| app.top(ui))?;
+        }
+    }
+    app.window.close();
+    for screen in [Some(&mut touchscreen), top.as_mut()].into_iter().flatten() {
+        if let Some(painter) = &mut screen.painter {
+            painter.destroy();
+        }
+    }
     Ok(())
 }
 
@@ -118,6 +257,107 @@ fn save_screen(painter: &egui_glow::Painter, w: u32, h: u32, path: &Path) -> std
     let partial = path.with_extension("part");
     std::fs::write(&partial, out)?;
     std::fs::rename(partial, path)
+}
+
+// Turns the gamepad into presses. Directions repeat while they are held.
+#[derive(Default)]
+struct Pad {
+    // The triggers and the directions of the stick that are past their threshold.
+    axes: Vec<Press>,
+    held: Option<(Press, Instant)>,
+}
+
+impl Pad {
+    const DELAY: Duration = Duration::from_millis(400);
+    const EVERY: Duration = Duration::from_millis(120);
+
+    fn translate(&mut self, event: &Sdl, now: Instant) -> Vec<Press> {
+        let press = match event {
+            Sdl::ControllerButtonDown { button, .. } => button_press(*button),
+            Sdl::ControllerButtonUp { button, .. } => {
+                if let Some(press) = button_press(*button) {
+                    self.release(press);
+                }
+                None
+            }
+            Sdl::ControllerAxisMotion { axis, value, .. } => {
+                return self.axis(*axis, f32::from(*value) / f32::from(i16::MAX), now);
+            }
+            Sdl::ControllerDeviceRemoved { .. } => {
+                *self = Self::default();
+                None
+            }
+            _ => None,
+        };
+        press
+            .map(|press| self.press(press, now))
+            .into_iter()
+            .collect()
+    }
+
+    fn press(&mut self, press: Press, now: Instant) -> Press {
+        use Press::*;
+        let repeats = matches!(
+            press,
+            Up | Down | Left | Right | StickUp | StickDown | StickLeft | StickRight
+        );
+        self.held = repeats.then_some((press, now + Self::DELAY));
+        press
+    }
+
+    fn release(&mut self, press: Press) {
+        self.held = self.held.filter(|held| held.0 != press);
+    }
+
+    fn axis(&mut self, axis: Axis, value: f32, now: Instant) -> Vec<Press> {
+        let sides: &[_] = match axis {
+            Axis::LeftX => &[(Press::StickLeft, -value), (Press::StickRight, value)],
+            Axis::LeftY => &[(Press::StickUp, -value), (Press::StickDown, value)],
+            Axis::TriggerLeft => &[(Press::L2, value)],
+            Axis::TriggerRight => &[(Press::R2, value)],
+            _ => return vec![],
+        };
+        let mut presses = Vec::new();
+        for &(press, value) in sides {
+            let on = self.axes.contains(&press);
+            // A lower threshold for the release keeps a trembling stick from repeating.
+            if !on && value > 0.65 {
+                self.axes.push(press);
+                presses.push(self.press(press, now));
+            } else if on && value < 0.4 {
+                self.axes.retain(|&other| other != press);
+                self.release(press);
+            }
+        }
+        presses
+    }
+
+    fn repeat(&mut self, now: Instant) -> Option<Press> {
+        let (press, at) = self.held.as_mut()?;
+        if now < *at {
+            return None;
+        }
+        *at = now + Self::EVERY;
+        Some(*press)
+    }
+}
+
+fn button_press(button: Button) -> Option<Press> {
+    Some(match button {
+        Button::A => Press::A,
+        Button::B => Press::B,
+        Button::X => Press::X,
+        Button::Y => Press::Y,
+        Button::DPadUp => Press::Up,
+        Button::DPadDown => Press::Down,
+        Button::DPadLeft => Press::Left,
+        Button::DPadRight => Press::Right,
+        Button::LeftShoulder => Press::L1,
+        Button::RightShoulder => Press::R1,
+        Button::Start => Press::Start,
+        Button::Back => Press::Select,
+        _ => return None,
+    })
 }
 
 // Turns touches and the mouse into egui events. The first finger down is the pointer.
@@ -203,6 +443,23 @@ impl Pointer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stick_and_dpad_repeat_until_released() {
+        let mut pad = Pad::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert_eq!(pad.axis(Axis::LeftY, -0.9, at(0)), [Press::StickUp]);
+        assert!(pad.axis(Axis::LeftY, -0.5, at(10)).is_empty());
+        assert_eq!(pad.repeat(at(300)), None);
+        assert_eq!(pad.repeat(at(400)), Some(Press::StickUp));
+        assert_eq!(pad.repeat(at(450)), None);
+        assert_eq!(pad.repeat(at(520)), Some(Press::StickUp));
+        assert!(pad.axis(Axis::LeftY, 0., at(530)).is_empty());
+        assert_eq!(pad.repeat(at(900)), None);
+        assert_eq!(pad.axis(Axis::TriggerLeft, 1., at(900)), [Press::L2]);
+        assert_eq!(pad.repeat(at(2000)), None);
+    }
 
     #[test]
     fn only_the_first_finger_moves_the_pointer() {

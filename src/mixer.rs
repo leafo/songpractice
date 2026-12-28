@@ -4,7 +4,7 @@ use egui::*;
 #[derive(Clone, Copy, PartialEq)]
 pub struct Channel {
     pub enabled: bool,
-    volume: u8,
+    pub volume: u8,
 }
 
 impl Channel {
@@ -69,7 +69,7 @@ pub struct Mixer {
     pub instrumental: Channel,
     pub metronome: Channel,
     pub count: Channel,
-    master: Channel,
+    pub master: Channel,
     previous_sources: (bool, bool),
 }
 
@@ -157,7 +157,7 @@ impl Mixer {
         }
     }
 
-    fn select_sources(&mut self, synth: bool, has_instrumentals: bool) {
+    pub fn select_sources(&mut self, synth: bool, has_instrumentals: bool) {
         if synth && !self.chords_only() {
             self.previous_sources = (self.recording.enabled, self.chords.enabled);
         }

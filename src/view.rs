@@ -8,7 +8,7 @@ pub const MINT: Color32 = Color32::from_rgb(112, 226, 199);
 pub const GOLD: Color32 = Color32::from_rgb(255, 202, 112);
 pub const WHITE: Color32 = Color32::from_rgb(247, 245, 237);
 pub const GREY: Color32 = Color32::from_rgb(168, 186, 201);
-const PANEL: Color32 = Color32::from_rgb(25, 40, 57);
+pub const PANEL: Color32 = Color32::from_rgb(25, 40, 57);
 pub const GRID: Color32 = Color32::from_rgb(46, 64, 83);
 const BLUE: Color32 = Color32::from_rgb(136, 183, 238);
 const LAVENDER: Color32 = Color32::from_rgb(196, 161, 255);
@@ -68,9 +68,9 @@ impl Canvas {
         self.p
             .text(self.pt(x, y), a, t, FontId::proportional(size * self.k), c);
     }
-    fn loop_boundary(&self, x: f32, chord: Option<&str>) {
+    fn loop_boundary(&self, x: f32, width: f32, chord: Option<&str>) {
         self.fill(
-            self.rect(x, 158., 1280. - x, 397.),
+            self.rect(x, 158., width - x, 397.),
             0.,
             Color32::from_black_alpha(118),
         );
@@ -152,7 +152,7 @@ pub fn small_diagram(p: &Painter, center: Pos2, shape: &str) {
 }
 
 // Position the diagram in the parent layout, but scale both axes equally.
-fn draw_diagram(p: &Painter, center: Pos2, k: f32, shape: &str, col: Color32) {
+pub fn draw_diagram(p: &Painter, center: Pos2, k: f32, shape: &str, col: Color32) {
     let area = Rect::from_min_size(center - vec2(52.5, 82.) * k, vec2(105., 138.) * k);
     Canvas {
         p: p.clone(),
@@ -233,15 +233,16 @@ fn beat_phase(s: &Song, clock: Clock) -> Option<(usize, f32)> {
     Some((beat as usize % s.beats_per_bar, beat.fract() as f32))
 }
 
-fn draw_metronome(v: &Canvas, s: &Song, phase: Option<(usize, f32)>) {
+// `r` is in the canvas's units.
+fn draw_metronome(v: &Canvas, s: &Song, phase: Option<(usize, f32)>, r: Rect) {
     let beats = s.beats_per_bar;
     let grouped = s.beat_unit == 8 && beats.is_multiple_of(3);
     let group = if grouped { 3 } else { beats };
     let gap = 5.;
     let extra = 9.;
-    let width =
-        (350. - gap * (beats - 1) as f32 - extra * ((beats - 1) / group) as f32) / beats as f32;
-    let left = |i: usize| 890. + i as f32 * (width + gap) + (i / group) as f32 * extra;
+    let width = (r.width() - gap * (beats - 1) as f32 - extra * ((beats - 1) / group) as f32)
+        / beats as f32;
+    let left = |i: usize| r.left() + i as f32 * (width + gap) + (i / group) as f32 * extra;
     for i in 0..beats {
         let (fill, ink) = match phase {
             Some((active, fraction)) if active == i => {
@@ -250,10 +251,10 @@ fn draw_metronome(v: &Canvas, s: &Song, phase: Option<(usize, f32)>) {
             }
             _ => (GRID, GREY),
         };
-        v.fill(v.rect(left(i), 108., width, 30.), 5., fill);
+        v.fill(v.rect(left(i), r.top(), width, r.height()), 5., fill);
         v.txt(
             left(i) + width / 2.,
-            123.,
+            r.center().y,
             Align2::CENTER_CENTER,
             &(i + 1).to_string(),
             17.,
@@ -379,56 +380,124 @@ impl PitchRows {
     }
 }
 
+// Sizes and positions that depend on the screen. The timeline takes up y 158 to 555, and
+// the lyrics follow below.
+pub struct Look {
+    pub width: f32,
+    // Where the music is now, from the left edge.
+    pub head: f32,
+    pub beat_width: f32,
+    pub note: f32,
+    pub label: f32,
+    // The least distance between pitch names in a column.
+    pub label_gap: f32,
+    pub lyric_rows: (f32, f32),
+    pub preview: f32,
+    pub shrink_long_lines: bool,
+}
+
+const WINDOW: Look = Look {
+    width: 1280.,
+    head: HEAD,
+    beat_width: BEAT_WIDTH,
+    note: 13.4,
+    label: 12.,
+    label_gap: 13.,
+    lyric_rows: (617., 676.),
+    preview: 25.,
+    shrink_long_lines: false,
+};
+
+fn chord_at(s: &Song, beat: f64) -> usize {
+    let beat = beat.max(0.);
+    s.chords
+        .partition_point(|&(bar, k, _)| ((bar - 1) * s.beats_per_bar + k - 1) as f64 <= beat)
+        - 1
+}
+
+// The chord to play, the one after it, and whether that one is back at the loop's start.
+// The next index is past the end during the final chord.
+pub fn chord_cues(s: &Song, t: f64, repeat: Option<(f64, f64)>) -> (usize, usize, bool) {
+    let now = chord_at(s, s.beat(t));
+    match repeat {
+        Some((start, end)) if now + 1 == s.chords.len() || s.chord(now + 1) >= s.beat(end) => {
+            (now, chord_at(s, s.beat(start)), true)
+        }
+        _ => (now, now + 1, false),
+    }
+}
+
 pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Display<'_>) {
-    let Display {
-        guitar,
-        motion,
-        repeat,
-        aids,
-    } = display;
-    let visual_metronome = aids.visual_metronome;
     let (x, y) = (r.width() / 1280., r.height() / 720.);
-    let cv = Canvas {
+    let v = Canvas {
         p: p.with_clip_rect(r),
         area: r,
         x,
         y,
         k: x.min(y),
     };
-    let v = &cv;
-    let mid = Align2::CENTER_CENTER;
+    v.fill(r, 0., BG);
+    draw_header(&v, s, clock, &display);
+    draw_music(&v, &WINDOW, s, clock, zoom, &display);
+}
+
+// The timeline fills y 248 to 572 of the handheld's 1024x768 top screen, with the lyrics
+// below. The caller draws the rest.
+#[cfg(feature = "sdl-host")]
+pub fn draw_handheld(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Display) {
+    const LOOK: Look = Look {
+        width: 819.2,
+        head: 200.,
+        beat_width: 67.,
+        note: 17.,
+        label: 14.4,
+        label_gap: 22.,
+        lyric_rows: (631., 731.),
+        preview: 34.,
+        shrink_long_lines: true,
+    };
+    let y = 0.816;
+    let v = Canvas {
+        p: p.with_clip_rect(r),
+        area: Rect::from_min_max(pos2(r.left(), r.top() + 248. - 158. * y), r.max),
+        x: 1.25,
+        y,
+        k: 1.25,
+    };
+    draw_music(&v, &LOOK, s, clock, zoom, &display);
+}
+
+// The numbered beats of the bar on their own.
+#[cfg(feature = "sdl-host")]
+pub fn draw_beats(p: &Painter, r: Rect, s: &Song, clock: Clock) {
+    let v = Canvas {
+        p: p.clone(),
+        area: Rect::from_min_size(Pos2::ZERO, r.size()),
+        x: 1.,
+        y: 1.,
+        k: 1.3,
+    };
+    draw_metronome(&v, s, beat_phase(s, clock), r);
+}
+
+fn draw_header(v: &Canvas, s: &Song, clock: Clock, display: &Display<'_>) {
+    let &Display {
+        guitar,
+        repeat,
+        aids,
+        ..
+    } = display;
+    let visual_metronome = aids.visual_metronome;
     let left = Align2::LEFT_CENTER;
     let t = clock.t;
     let counting = clock.remaining > 0.;
-    let q = s.beat(motion.timeline_time(clock));
-    let px = BEAT_WIDTH * zoom;
-    let pos = |k: f64| HEAD + (k - q) as f32 * px;
-    let at = |a: f64| pos(s.beat(a));
-    let chord_at = |beat: f64| {
-        let beat = beat.max(0.);
-        s.chords
-            .partition_point(|&(bar, k, _)| ((bar - 1) * s.beats_per_bar + k - 1) as f64 <= beat)
-            - 1
-    };
-    let j = chord_at(s.beat(t));
-    let boundary = repeat.map(|(start, end)| (chord_at(s.beat(start)), end));
-    let return_next =
-        boundary.filter(|&(_, end)| j + 1 == s.chords.len() || s.chord(j + 1) >= s.beat(end));
-    // Filter the header and timeline together so the grid cannot give away a chord.
-    let chords: &[_] = if aids.hide_chords {
-        &[]
-    } else if aids.hide_next_chord {
-        &s.chords[..=j]
-    } else {
-        &s.chords[..]
-    };
-    v.fill(r, 0., BG);
+    let (now, next, looping) = chord_cues(s, t, repeat);
     for (slot, (i, xx, col, label)) in [
-        (j, 38., MINT, if counting { "GET READY" } else { "PLAY" }),
-        if let Some((index, _)) = return_next {
-            (index, 464., GOLD, "LOOP TO")
+        (now, 38., MINT, if counting { "GET READY" } else { "PLAY" }),
+        if looping {
+            (next, 464., GOLD, "LOOP TO")
         } else {
-            (j + 1, 464., WHITE, "NEXT")
+            (next, 464., WHITE, "NEXT")
         },
     ]
     .into_iter()
@@ -437,7 +506,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
         if aids.hide_chords || (slot == 1 && aids.hide_next_chord) {
             continue;
         }
-        if let Some((_, _, name)) = chords.get(i) {
+        if let Some((_, _, name)) = s.chords.get(i) {
             let (name, shape) = guitar.chord(name);
             v.txt(xx, 38., left, label, 18., col);
             v.txt(
@@ -501,7 +570,8 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
     }
     let phase = visual_metronome.then(|| beat_phase(s, clock)).flatten();
     if visual_metronome {
-        draw_metronome(v, s, phase);
+        let area = Rect::from_min_size(pos2(890., 108.), vec2(350., 30.));
+        draw_metronome(v, s, phase, area);
     } else {
         let progress_y = if guitar.capo == 0 { 120. } else { 141. };
         v.fill(v.rect(890., progress_y, 350., 5.), 2., GRID);
@@ -511,7 +581,39 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             MINT,
         );
     }
-    v.fill(v.rect(0., 158., 1280., 397.), 0., PANEL);
+}
+
+// The timeline with the lyrics below it.
+fn draw_music(v: &Canvas, look: &Look, s: &Song, clock: Clock, zoom: f32, display: &Display<'_>) {
+    let &Display {
+        guitar,
+        ref motion,
+        repeat,
+        aids,
+    } = display;
+    let x = v.x;
+    let mid = Align2::CENTER_CENTER;
+    let left = Align2::LEFT_CENTER;
+    let t = clock.t;
+    let counting = clock.remaining > 0.;
+    let q = s.beat(motion.timeline_time(clock));
+    let px = look.beat_width * zoom;
+    let pos = |k: f64| look.head + (k - q) as f32 * px;
+    let at = |a: f64| pos(s.beat(a));
+    let j = chord_at(s, s.beat(t));
+    let boundary = repeat.map(|(start, end)| (chord_at(s, s.beat(start)), end));
+    let chords: &[_] = if aids.hide_chords {
+        &[]
+    } else if aids.hide_next_chord {
+        &s.chords[..=j]
+    } else {
+        &s.chords[..]
+    };
+    let phase = aids
+        .visual_metronome
+        .then(|| beat_phase(s, clock))
+        .flatten();
+    v.fill(v.rect(0., 158., look.width, 397.), 0., PANEL);
     let timeline = s.timeline();
     let show_lyrics = !aids.hide_vocal_cues && !aids.hide_lyrics;
     let two_lanes = show_lyrics && timeline.two_lanes;
@@ -522,8 +624,8 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
     };
     let rows = PitchRows::new(
         passages,
-        s.time(q + f64::from((65. - HEAD) / px)),
-        s.time(q + f64::from((1280. - HEAD) / px)),
+        s.time(q + f64::from((65. - look.head) / px)),
+        s.time(q + f64::from((look.width - look.head) / px)),
     );
     // Reserve a third text row only for charts with simultaneous lyrics and lead.
     let shared = show_lyrics && timeline.lead_overlaps_lyrics;
@@ -536,9 +638,9 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
     let py = |m: usize| 289. + pitch_height * rows.offsets[m];
     // Allow one pixel for rounding when converting the lyric margins back to time.
     const LEFT: f32 = -300.;
-    const RIGHT: f32 = 1500.;
-    let from = s.time(q + f64::from((LEFT - HEAD - 1.) / px));
-    let to = s.time(q + f64::from((RIGHT - HEAD + 1.) / px));
+    let right_edge = look.width + 220.;
+    let from = s.time(q + f64::from((LEFT - look.head - 1.) / px));
+    let to = s.time(q + f64::from((right_edge - look.head + 1.) / px));
     let visible_notes = |ends: &[f64], notes: &[crate::song::TimedNote]| {
         ends.partition_point(|&end| end < from)..notes.partition_point(|n| n.0 <= to)
     };
@@ -554,22 +656,24 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
         .flat_map(|(part, ends)| &part.notes[visible_notes(ends, &part.notes)]);
     let mut visible = [false; 128];
     for &(a, z, m) in vocal_notes.iter().chain(instrumental_notes.clone()) {
-        if at(z) >= 65. && at(a) <= 1280. {
+        if at(z) >= 65. && at(a) <= look.width {
             visible[m as usize] = true;
         }
     }
-    let labels = rows.labels(pitch_height, &visible, &s.key);
+    let labels = rows.labels(pitch_height * 13. / look.label_gap, &visible, &s.key);
     for &(m, _) in &labels {
         v.line(
             (66., py(m)),
-            (1280., py(m)),
+            (look.width, py(m)),
             1.,
             GRID.gamma_multiply(rows.weights[m]),
         );
     }
     let meter = s.beats_per_bar;
-    for k in (q - HEAD as f64 / px as f64).floor() as i32
-        ..=((q + 930. / px as f64).ceil() as i32).min(s.grid.len() as i32 - 1)
+    let center_x = look.width / 2.;
+    for k in (q - look.head as f64 / px as f64).floor() as i32
+        ..=((q + f64::from(look.width - look.head + 10.) / px as f64).ceil() as i32)
+            .min(s.grid.len() as i32 - 1)
     {
         let x = pos(k as f64);
         let down = k % meter as i32 == 0;
@@ -596,16 +700,16 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             v.p.circle_filled(v.pt(x + 10., 249.), 2. * v.k, GREY);
         }
     }
-    let first_chord = chord_at(q - f64::from(HEAD / px));
+    let first_chord = chord_at(s, q - f64::from(look.head / px));
     for (i, (_, _, name)) in chords.iter().enumerate().skip(first_chord) {
         let a = pos(s.chord(i));
-        if a > 1280. {
+        if a > look.width {
             break;
         }
         let z = if i + 1 < s.chords.len() {
             pos(s.chord(i + 1))
         } else {
-            1500.
+            right_edge
         };
         if z < 0. {
             continue;
@@ -621,7 +725,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             },
         );
         v.txt(
-            (a + 14.).max(HEAD + 13.).min(z - 85.).max(a + 5.),
+            (a + 14.).max(look.head + 13.).min(z - 85.).max(a + 5.),
             192.,
             left,
             guitar.chord(name).0,
@@ -632,11 +736,16 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
     let draw_note = |&(a, z, m): &crate::song::TimedNote, color: Color32| {
         let l = at(a);
         let end = at(z);
-        if end < 0. || l > 1280. {
+        if end < 0. || l > look.width {
             return;
         }
         v.fill(
-            v.rect(l, py(m as usize) - 6.7, (end - l - 2.).max(3.), 13.4),
+            v.rect(
+                l,
+                py(m as usize) - look.note / 2.,
+                (end - l - 2.).max(3.),
+                look.note,
+            ),
             7.,
             if !counting && a <= t && t < z {
                 GOLD
@@ -651,7 +760,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
     for note @ &(a, z, m) in instrumental_notes {
         draw_note(note, LAVENDER);
         let center = (at(a) + at(z)) * 0.5;
-        if !(-30. ..=1310.).contains(&center) {
+        if !(-30. ..=look.width + 30.).contains(&center) {
             continue;
         }
         let color = if !counting && a <= t && t < z {
@@ -679,7 +788,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
         &[]
     };
     for line in timed_lyrics {
-        if at(line.end()) < LEFT || at(line.times[0]) > RIGHT {
+        if at(line.end()) < LEFT || at(line.times[0]) > right_edge {
             continue;
         }
         let y = if line.lane == 1 {
@@ -708,7 +817,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
         }
     }
     v.fill(
-        v.rect(0., 158., HEAD, 397.),
+        v.rect(0., 158., look.head, 397.),
         0.,
         Color32::from_black_alpha(125),
     );
@@ -724,16 +833,16 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             py(m),
             Align2::RIGHT_CENTER,
             &format!("{n}{}", pitch.div_euclid(12) - 1),
-            12.,
+            look.label,
             GREY,
         )
     }
     if let Some((index, end)) = boundary {
         let x = at(end);
-        if x < 1280. {
+        if x < look.width {
             let chord = (!aids.hide_chords && !aids.hide_next_chord)
                 .then(|| guitar.chord(&s.chords[index].2).0);
-            v.loop_boundary(x, chord);
+            v.loop_boundary(x, look.width, chord);
         }
     }
     // Fade over the first third of the beat, keeping the cue clear of the lyrics.
@@ -745,20 +854,25 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
     if pulse > 0. {
         for (width, opacity) in [(32., 0.12), (16., 0.24)] {
             v.fill(
-                v.rect(HEAD - width / 2., 158., width, 337.),
+                v.rect(look.head - width / 2., 158., width, 337.),
                 0.,
                 GOLD.gamma_multiply(opacity * pulse),
             );
         }
     }
-    v.line((HEAD, 158.), (HEAD, 495.), 3. + 4. * pulse, head_color);
+    v.line(
+        (look.head, 158.),
+        (look.head, 495.),
+        3. + 4. * pulse,
+        head_color,
+    );
     let half_width = 11. + 7. * pulse;
     for (h, dy) in [(157., 14.), (560., -12.)] {
         v.p.add(Shape::convex_polygon(
             vec![
-                v.pt(HEAD - half_width, h),
-                v.pt(HEAD + half_width, h),
-                v.pt(HEAD, h + dy),
+                v.pt(look.head - half_width, h),
+                v.pt(look.head + half_width, h),
+                v.pt(look.head, h + dy),
             ],
             head_color,
             Stroke::NONE,
@@ -770,7 +884,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
         let dx = (580. / meter as f32).min(114.);
         v.fill(
             v.rect(
-                640. - dx * meter as f32 / 2. - 20.,
+                center_x - dx * meter as f32 / 2. - 20.,
                 288.,
                 dx * meter as f32 + 40.,
                 173.,
@@ -778,9 +892,9 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             16.,
             BG,
         );
-        v.txt(640., 320., mid, "COUNT-IN", 23., GOLD);
+        v.txt(center_x, 320., mid, "COUNT-IN", 23., GOLD);
         for k in 0..meter {
-            let u = 640. + (k as f32 + 0.5 - meter as f32 / 2.) * dx;
+            let u = center_x + (k as f32 + 0.5 - meter as f32 / 2.) * dx;
             v.fill(
                 v.rect(u - dx * 0.4, 354., dx * 0.8, 84.),
                 12.,
@@ -799,7 +913,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             return;
         }
         v.txt(
-            640.,
+            center_x,
             625.,
             mid,
             &format!("Start on {}", guitar.chord(&s.chords[j].2).0),
@@ -820,20 +934,30 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
         }
         s.instrumentals
             .iter()
-            .filter(|part| part.notes[0].0 > t && at(part.notes[0].0) <= 1280.)
+            .filter(|part| part.notes[0].0 > t && at(part.notes[0].0) <= look.width)
             .min_by(|a, b| a.notes[0].0.total_cmp(&b.notes[0].0))
     });
     if let Some(part) = instrumental {
         if display.primary.is_none() {
-            v.txt(640., 615., mid, &part.name, 40., LAVENDER);
+            v.txt(center_x, 615., mid, &part.name, 40., LAVENDER);
             return;
         }
         // Keep both karaoke rows in place through lead-ins and short rests.
-        v.txt(640., 574., mid, &part.name, 21., LAVENDER);
+        v.txt(center_x, 574., mid, &part.name, 21., LAVENDER);
     }
     if aids.hide_lyrics {
         return;
     }
+    let preview = |line: &Line, y: f32| {
+        let text = line.words.join(" ");
+        let mut size = look.preview;
+        if look.shrink_long_lines {
+            let font = FontId::proportional(size * v.k);
+            let width = v.p.layout_no_wrap(text.clone(), font, GREY).size().x;
+            size *= ((look.width - 32.) * v.x / width).min(1.);
+        }
+        v.txt(center_x, y, mid, &text, size, GREY);
+    };
     let draw_line = |l: &Line, y: f32, size: f32, scale: f32, upcoming: Color32| {
         let mut job = egui::text::LayoutJob::default();
         for (i, w) in l.words.iter().enumerate() {
@@ -851,7 +975,13 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             );
         }
         let g = v.p.layout_job(job);
-        let center = v.pt(640., y);
+        let center = v.pt(center_x, y);
+        let room = (look.width - 32.) * v.x;
+        let scale = if look.shrink_long_lines {
+            scale.min(room / g.size().x)
+        } else {
+            scale
+        };
         let mut text = epaint::TextShape::new(center - g.size() * 0.5, g, WHITE);
         if scale != 1. {
             text.transform(emath::TSTransform::new(
@@ -862,25 +992,32 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
         v.p.add(text);
     };
     if let Some(line) = display.primary {
+        let (first, second_row) = look.lyric_rows;
         let k = display.promotion;
         // Scale the finished text while it grows. A new font size in every frame
         // would add every letter to the font texture again.
-        draw_line(line, 617. + 59. * k, 48., 1. - k / 8., WHITE);
+        draw_line(
+            line,
+            first + (second_row - first) * k,
+            48.,
+            1. - k / 8.,
+            WHITE,
+        );
         if let Some(second) = display.secondary {
-            draw_line(second, 676., 42., 1., WHITE);
+            draw_line(second, second_row, 42., 1., WHITE);
         } else if let Some(next) = display.preview {
             // Keep the pickup in place when its first word lights up.
             if next.times[0] < line.end() {
-                draw_line(next, 676., 42., 1., GREY);
+                draw_line(next, second_row, 42., 1., GREY);
             } else {
-                v.txt(640., 682., mid, &next.words.join(" "), 25., GREY)
+                preview(next, second_row + 6.)
             }
         }
     } else {
         let sec = s.section(t);
         let label = &s.sections[sec].1;
         v.txt(
-            640.,
+            center_x,
             615.,
             mid,
             if repeat.is_none() && !aids.hide_chords && j + 1 == s.chords.len() {
@@ -894,7 +1031,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             MINT,
         );
         if let Some(next) = display.preview {
-            v.txt(640., 676., mid, &next.words.join(" "), 25., GREY)
+            preview(next, look.lyric_rows.1)
         }
     }
 }
