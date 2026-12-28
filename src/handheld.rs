@@ -2,8 +2,10 @@
 // the bottom one is a touchscreen with the controls. Every control also has a button.
 mod battery;
 mod controls;
+mod listen;
 mod options;
 mod spread;
+mod tuner;
 
 use crate::{
     App,
@@ -15,8 +17,10 @@ use crate::{
 use battery::Battery;
 use controls::*;
 use egui::*;
+use listen::Listener;
 use options::{Change, Tab};
 use spread::Spread;
+use tuner::Tuner;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Press {
@@ -46,6 +50,7 @@ enum Page {
     Songs,
     Options(Tab),
     Sheet,
+    Tuner,
 }
 
 // What the bottom screen shows that can change without any input.
@@ -55,6 +60,7 @@ struct Shown {
     section: usize,
     progress: u32,
     error: String,
+    string: Option<usize>,
 }
 
 pub struct Handheld {
@@ -77,6 +83,8 @@ pub struct Handheld {
     asking: bool,
     pub quit: bool,
     battery: Battery,
+    // Listens while its page is open.
+    tuner: Option<Tuner>,
 }
 
 fn current_bar(app: &App) -> usize {
@@ -102,6 +110,7 @@ impl Handheld {
             asking: false,
             quit: false,
             battery: Battery::find("/sys/class/power_supply".as_ref()),
+            tuner: None,
         }
     }
 
@@ -112,6 +121,9 @@ impl Handheld {
             return;
         };
         app.advance_clock(ctx, work);
+        if let Some(tuner) = &mut self.tuner {
+            tuner.update();
+        }
         if app.mix != self.mix {
             self.mix = app.mix;
             app.audio.set_levels(app.levels());
@@ -140,6 +152,7 @@ impl Handheld {
             section: s.section(app.clock.t),
             progress: (app.clock.t / s.duration * 250.) as u32,
             error: app.error.clone(),
+            string: self.tuner.as_ref().and_then(Tuner::string),
         };
         let changed = self.shown.as_ref() != Some(&shown);
         self.shown = Some(shown);
@@ -180,6 +193,7 @@ impl Handheld {
         match self.page {
             Page::Player => self.press_player(press),
             Page::Sheet => self.press_sheet(press),
+            Page::Tuner => self.press_tuner(press),
             Page::Songs | Page::Options(_) => self.press_list(press),
         }
     }
@@ -192,6 +206,31 @@ impl Handheld {
         };
         self.key = 0;
         self.reveal = true;
+        self.tuner = None;
+        if page == Page::Tuner {
+            if let Some(app) = self.window.app() {
+                app.pause();
+            }
+            // Tests don't use the microphone.
+            let listener = (!cfg!(test)).then(Listener::start);
+            self.tuner = Some(Tuner::new(listener));
+        }
+    }
+
+    fn press_tuner(&mut self, press: Press) {
+        let Some(tuner) = &mut self.tuner else {
+            return;
+        };
+        match press {
+            Press::Left | Press::StickLeft => tuner.choose_beside(false),
+            Press::Right | Press::StickRight => tuner.choose_beside(true),
+            Press::A => tuner.play(),
+            Press::X => tuner.chosen = None,
+            Press::B => self.open(Page::Player),
+            Press::Y => self.open(Page::Options(Tab::Sound)),
+            Press::Select => self.open(Page::Sheet),
+            _ => {}
+        }
     }
 
     fn press_player(&mut self, press: Press) {
@@ -299,6 +338,7 @@ impl Handheld {
             Press::A => self.change(self.row, Change::Press),
             Press::B => self.open(Page::Player),
             Press::Select => self.open(Page::Sheet),
+            Press::X if self.page != Page::Songs => self.open(Page::Tuner),
             Press::Y if self.page == Page::Songs => self.open(Page::Options(Tab::Sound)),
             Press::Y => self.open(Page::Player),
             Press::L1 | Press::R1 => {
@@ -368,6 +408,9 @@ impl Handheld {
             label(&p, center, Align2::CENTER_CENTER, text, 34., GREY);
         } else if let (Page::Sheet, Some(sheet)) = (self.page, &self.sheet) {
             sheet.draw(&p, 2 * self.sheet_page);
+        } else if let Some(tuner) = &self.tuner {
+            tuner.draw(ui);
+            draw_battery(&p, self.battery.reading());
         } else {
             let battery = self.battery.reading();
             draw_music(&p, app, battery);
@@ -447,14 +490,38 @@ impl Handheld {
                 let hints = [("L1", ""), ("R1", "Page"), ("▲▼", "Move"), ("◀▶", "Change")];
                 pressed = list_header(ui, header, "Options", &hints);
                 let [side, body] = columns(body, [220., 0.]);
-                opened = options::tabs(ui, side, tab).map(Page::Options);
-                let quit = side.with_min_y(side.bottom() - 104.);
+                let [a, b, c, d, tuner, quit] = rows(side, [0.; 6]);
+                opened = options::tabs(ui, [a, b, c, d], tab).map(Page::Options);
+                if button(ui, tuner, "tuner", GRID).clicked() {
+                    pressed = Some(Press::X);
+                }
+                label_with_glyph(ui.painter(), tuner, "Tuner", "X", WHITE);
                 if button(ui, quit, "quit", GRID).clicked() {
                     pressed = Some(Press::Start);
                 }
                 label_with_glyph(ui.painter(), quit, "Quit", "Start", WHITE);
                 let selected = (self.row, self.key);
                 changed = options::show(ui, body, app, tab, selected, self.reveal);
+            }
+            Page::Tuner => {
+                let [header, strings, actions] = rows(area, [96., 0., 120.]);
+                pressed = list_header(ui, header, "Tuner", &[("◀▶", "String")]);
+                if let Some(tuner) = &mut self.tuner {
+                    if let Some(string) = tuner.strings(ui, strings) {
+                        tuner.chosen = Some(string);
+                        pressed = Some(Press::A);
+                    }
+                    let [auto, note] = columns(actions, [0., 0.]);
+                    let on = tuner.chosen.is_none();
+                    if button(ui, auto, "auto", on_fill(on)).clicked() {
+                        pressed = Some(Press::X);
+                    }
+                    label_with_glyph(ui.painter(), auto, "Auto", "X", on_ink(on));
+                    if button(ui, note, "note", tuner.note_fill()).clicked() {
+                        pressed = Some(Press::A);
+                    }
+                    label_with_glyph(ui.painter(), note, "Play note", "A", tuner.note_ink());
+                }
             }
             Page::Sheet => {}
         }
@@ -541,6 +608,17 @@ fn loop_bars(app: &App, chosen: bool) -> (usize, usize) {
     }
 }
 
+// Returns where the text to the left of it ends.
+fn draw_battery(p: &Painter, battery: Option<battery::Reading>) -> Pos2 {
+    let edge = pos2(1000., 30.);
+    let Some(reading) = battery else {
+        return edge;
+    };
+    let r = Align2::RIGHT_CENTER.anchor_size(edge, battery::SIZE);
+    battery::draw(p, r, reading);
+    r.left_center() - vec2(24., 0.)
+}
+
 fn draw_music(p: &Painter, app: &App, battery: Option<battery::Reading>) {
     let s = &*app.songs[app.index];
     let guitar = &app.guitars[app.index];
@@ -553,12 +631,7 @@ fn draw_music(p: &Painter, app: &App, battery: Option<battery::Reading>) {
     } else {
         format!("Speed {}%", app.speed)
     };
-    let mut edge = pos2(1000., 30.);
-    if let Some(reading) = battery {
-        let r = Align2::RIGHT_CENTER.anchor_size(edge, battery::SIZE);
-        battery::draw(p, r, reading);
-        edge.x = r.left() - 24.;
-    }
+    let edge = draw_battery(p, battery);
     let right = label(p, edge, Align2::RIGHT_CENTER, &right, 28., GOLD);
     let section = &s.sections[s.section(clock.t)].1;
     let left = fit(

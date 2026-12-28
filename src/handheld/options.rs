@@ -203,10 +203,9 @@ pub fn change(app: &mut App, tab: Tab, row: usize, change: Change) {
     }
 }
 
-pub fn tabs(ui: &mut Ui, r: Rect, current: Tab) -> Option<Tab> {
+pub fn tabs(ui: &mut Ui, places: [Rect; 4], current: Tab) -> Option<Tab> {
     let mut chosen = None;
-    for (i, (tab, name)) in TABS.into_iter().enumerate() {
-        let r = Rect::from_min_size(r.min + vec2(0., i as f32 * 116.), vec2(r.width(), 104.));
+    for (r, (tab, name)) in places.into_iter().zip(TABS) {
         let on = tab == current;
         if button(ui, r, name, on_fill(on)).clicked() {
             chosen = Some(tab);

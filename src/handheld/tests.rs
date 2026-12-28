@@ -341,6 +341,37 @@ fn sliding_from_the_percentage_sets_the_volume() {
 }
 
 #[test]
+fn tuner_opens_from_the_options_and_follows_the_strings() {
+    let mut screens = Screens::new();
+    screens.press(&[Press::A, Press::Y]);
+    assert!(screens.app().playing);
+    screens.touch("Tuner");
+    assert_eq!(screens.handheld.page, Page::Tuner);
+    assert!(!screens.app().playing);
+    // A and X are for the tuner here.
+    screens.press(&[Press::A, Press::X]);
+    assert!(!screens.app().playing && !screens.app().repeat);
+    screens.handheld.bottom_changed();
+    screens.handheld.tuner.as_mut().unwrap().hear(109.4, 12);
+    assert!(screens.handheld.bottom_changed());
+    let (top, _) = screens.draw(vec![]);
+    let shows = |text: &str| top.iter().any(|(t, _)| t == text);
+    assert!(shows("A") && shows("-9 cents"), "{top:?}");
+    let chosen = |screens: &Screens| screens.handheld.tuner.as_ref().unwrap().chosen;
+    screens.press(&[Press::Right]);
+    assert_eq!(chosen(&screens), Some(2));
+    screens.touch("G");
+    assert_eq!(chosen(&screens), Some(3));
+    screens.touch("Auto");
+    assert_eq!(chosen(&screens), None);
+    screens.press(&[Press::B]);
+    assert_eq!(screens.handheld.page, Page::Player);
+    assert!(screens.handheld.tuner.is_none());
+    screens.press(&[Press::Y, Press::X]);
+    assert_eq!(screens.handheld.page, Page::Tuner);
+}
+
+#[test]
 fn quitting_asks_first_on_every_page() {
     let mut screens = Screens::new();
     for page in [
@@ -348,6 +379,7 @@ fn quitting_asks_first_on_every_page() {
         Page::Songs,
         Page::Options(Tab::Key),
         Page::Sheet,
+        Page::Tuner,
     ] {
         screens.handheld.open(page);
         screens.press(&[Press::Start]);

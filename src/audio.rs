@@ -454,9 +454,15 @@ impl Position {
 
 // Stereo output that plays what is pushed to it, starting paused. The sdl2 crate only
 // works on the thread that opened the window. SDL lets any thread use an audio device.
-struct Queue(sys::SDL_AudioDeviceID);
+pub struct Queue(sys::SDL_AudioDeviceID);
+
+// Hold this to open or close a sound device. SDL starts and stops its audio with the first
+// and last one, and only one thread at a time may do that.
+pub static SDL_AUDIO: Mutex<()> = Mutex::new(());
+
 impl Queue {
-    fn open() -> Result<Self> {
+    pub fn open() -> Result<Self> {
+        let _lock = SDL_AUDIO.lock().unwrap();
         unsafe {
             ensure!(
                 sys::SDL_InitSubSystem(sys::SDL_INIT_AUDIO) == 0,
@@ -478,7 +484,7 @@ impl Queue {
         }
     }
 
-    fn resume(&self) {
+    pub fn resume(&self) {
         unsafe { sys::SDL_PauseAudioDevice(self.0, 0) }
     }
 
@@ -487,7 +493,7 @@ impl Queue {
         unsafe { sys::SDL_GetQueuedAudioSize(self.0) as usize / 8 }
     }
 
-    fn push(&self, samples: &[f32]) -> Result<()> {
+    pub fn push(&self, samples: &[f32]) -> Result<()> {
         let bytes = std::mem::size_of_val(samples) as u32;
         // SDL copies the samples before it returns.
         let result = unsafe { sys::SDL_QueueAudio(self.0, samples.as_ptr().cast(), bytes) };
@@ -497,6 +503,7 @@ impl Queue {
 }
 impl Drop for Queue {
     fn drop(&mut self) {
+        let _lock = SDL_AUDIO.lock().unwrap();
         unsafe {
             sys::SDL_CloseAudioDevice(self.0);
             sys::SDL_QuitSubSystem(sys::SDL_INIT_AUDIO);
