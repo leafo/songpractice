@@ -72,6 +72,11 @@ fn root(symbol: &str) -> Option<(usize, &str)> {
     }
 }
 
+pub fn in_major_key(pitch: usize, key: &str) -> bool {
+    root(key)
+        .is_none_or(|(tonic, _)| matches!((pitch + 12 - tonic) % 12, 0 | 2 | 4 | 5 | 7 | 9 | 11))
+}
+
 // Choose the nearest register, breaking a tritone tie downwards.
 pub fn key_choices(key: &str) -> [(String, i8); 12] {
     let pitch = root(key).map_or(0, |(pitch, _)| pitch as i8);

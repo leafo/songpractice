@@ -61,31 +61,64 @@ pub fn release_index(ends: impl Iterator<Item = f64>) -> Vec<f64> {
     .collect()
 }
 
-pub struct PitchRows {
+#[derive(Clone)]
+pub struct PitchPassage {
+    pub start: f64,
+    pub end: f64,
     pub pitches: Vec<u8>,
-    pub offsets: [f32; 128],
 }
 
-impl PitchRows {
-    fn new(present: &[bool; 128]) -> Self {
-        let pitches: Vec<_> = (0..128u8).filter(|&m| present[m as usize]).collect();
-        let mut offsets = [0.; 128];
-        // Keep adjacent pitches legible while preserving larger intervals.
-        if pitches.len() > 1 {
-            let low = pitches[0];
-            let high = pitches[pitches.len() - 1];
-            for (rank, &m) in pitches.iter().rev().enumerate() {
-                offsets[m as usize] = 0.6 * rank as f32 / (pitches.len() - 1) as f32
-                    + 0.4 * f32::from(high - m) / f32::from(high - low);
-            }
+impl PitchPassage {
+    fn new(notes: &[TimedNote]) -> Self {
+        let mut present = [false; 128];
+        let mut end = 0_f64;
+        for &(_, release, pitch) in notes {
+            present[pitch as usize] = true;
+            end = end.max(release);
         }
-        Self { pitches, offsets }
+        Self {
+            start: notes[0].0,
+            end,
+            pitches: (0..128u8).filter(|&m| present[m as usize]).collect(),
+        }
+    }
+
+    // Match the renderer: used pitches occupy one row, gaps half a row.
+    fn rows(pitches: &[u8]) -> f32 {
+        let span = pitches[pitches.len() - 1] - pitches[0];
+        (f32::from(span) + 1. + pitches.len() as f32) * 0.5
+    }
+
+    fn group(mut passages: Vec<Self>) -> Vec<Self> {
+        // Keep the longest consecutive run that fits, including rests.
+        // An unusually wide solo can still share its range with a subset.
+        const TARGET_ROWS: f32 = 16.;
+        passages.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let mut groups = Vec::<Self>::new();
+        for part in passages {
+            if let Some(last) = groups.last_mut() {
+                let mut pitches = last.pitches.clone();
+                pitches.extend_from_slice(&part.pitches);
+                pitches.sort_unstable();
+                pitches.dedup();
+                if Self::rows(&pitches) <= TARGET_ROWS
+                    || pitches.len() == last.pitches.len()
+                    || pitches.len() == part.pitches.len()
+                {
+                    last.end = last.end.max(part.end);
+                    last.pitches = pitches;
+                    continue;
+                }
+            }
+            groups.push(part);
+        }
+        groups
     }
 }
 
 pub struct Timeline {
-    pub all_rows: PitchRows,
-    pub instrumental_rows: PitchRows,
+    pub all_passages: Vec<PitchPassage>,
+    pub instrumental_passages: Vec<PitchPassage>,
     pub two_lanes: bool,
     pub lead_overlaps_lyrics: bool,
     pub lyric_ends: Vec<f64>,
@@ -95,13 +128,20 @@ pub struct Timeline {
 
 impl Timeline {
     fn new(song: &Song) -> Self {
-        let mut present = [false; 128];
-        for &(_, _, pitch) in song.instrumental_notes() {
-            present[pitch as usize] = true;
-        }
-        let instrumental_rows = PitchRows::new(&present);
-        for &(_, _, pitch) in &song.notes {
-            present[pitch as usize] = true;
+        let instrumental_passages: Vec<_> = song
+            .instrumentals
+            .iter()
+            .map(|part| PitchPassage::new(&part.notes))
+            .collect();
+        let note_ends = release_index(song.notes.iter().map(|n| n.1));
+        // Keep short breaths inside a passage, even with overlapping releases.
+        let mut all_passages = instrumental_passages.clone();
+        let mut start = 0;
+        for (i, &end) in note_ends.iter().enumerate() {
+            if song.notes.get(i + 1).is_none_or(|next| next.0 - end >= 4.) {
+                all_passages.push(PitchPassage::new(&song.notes[start..=i]));
+                start = i + 1;
+            }
         }
         let lyric_ends = release_index(song.lyrics.iter().map(Line::end));
         let instrumental_ends: Vec<_> = song
@@ -120,12 +160,12 @@ impl Timeline {
                         .is_some_and(|line| line.times[0] < *ends.last().unwrap())
                 });
         Self {
-            all_rows: PitchRows::new(&present),
-            instrumental_rows,
+            all_passages: PitchPassage::group(all_passages),
+            instrumental_passages: PitchPassage::group(instrumental_passages),
             two_lanes: song.lyrics.iter().any(|l| l.lane == 1),
             lead_overlaps_lyrics,
             lyric_ends,
-            note_ends: release_index(song.notes.iter().map(|n| n.1)),
+            note_ends,
             instrumental_ends,
         }
     }
@@ -437,8 +477,8 @@ mod tests {
         assert!(std::ptr::eq(data, song.timeline()));
         assert_eq!(data.note_ends, [4., 4., 6.]);
         assert_eq!(data.lyric_ends, [4., 4.]);
-        assert_eq!(data.instrumental_rows.pitches, [67, 72]);
-        assert_eq!(data.all_rows.pitches, [60, 64, 67, 72]);
+        assert_eq!(data.instrumental_passages[0].pitches, [67, 72]);
+        assert_eq!(data.all_passages[0].pitches, [60, 64, 67, 72]);
         assert!(data.lead_overlaps_lyrics && data.two_lanes);
         assert!(song.active_instrumental(4.5).is_some());
     }

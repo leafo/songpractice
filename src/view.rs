@@ -300,6 +300,96 @@ pub struct Display<'a> {
     pub aids: PracticeAids,
 }
 
+struct PitchRows {
+    weights: [f32; 128],
+    offsets: [f32; 128],
+}
+
+impl PitchRows {
+    fn new<'a>(
+        passages: impl Iterator<Item = &'a crate::song::PitchPassage>,
+        from: f64,
+        to: f64,
+    ) -> Self {
+        // Ease each passage in just before it scrolls into view and out after
+        // it leaves. Derive everything from recording time for seeks and exports.
+        let mut weights = [0_f32; 128];
+        for (index, part) in passages.enumerate() {
+            // The opening grid is already in place during the count-in and intro.
+            let distance = if index == 0 {
+                from - part.end
+            } else {
+                (part.start - to).max(from - part.end)
+            };
+            if distance >= 0.6 {
+                continue;
+            }
+            let t = (1. - distance.max(0.) / 0.6) as f32;
+            let weight = t * t * (3. - 2. * t);
+            for &m in &part.pitches {
+                weights[m as usize] = weights[m as usize].max(weight);
+            }
+        }
+
+        // A used pitch gets a full row. Unused semitones get half a row
+        // between pitches, so wider jumps still look wider.
+        let mut above = [0_f32; 128];
+        for i in (0..127).rev() {
+            above[i] = above[i + 1].max(weights[i + 1]);
+        }
+        let mut below = 0_f32;
+        let mut offsets = [0.; 128];
+        let mut height = 0.;
+        for (i, &weight) in weights.iter().enumerate() {
+            let row = weight.max(0.5 * below.min(above[i]));
+            offsets[i] = height + row * 0.5;
+            height += row;
+            below = below.max(weight);
+        }
+        // Keep roughly an octave and a half of diatonic melody in view.
+        // Narrow phrases share the same scale instead of filling the panel.
+        const MIN_ROWS: f32 = 14.;
+        let viewport = height.max(MIN_ROWS);
+        for offset in &mut offsets {
+            *offset = 0.5 + (height * 0.5 - *offset) / viewport;
+        }
+        Self { weights, offsets }
+    }
+
+    fn labels(&self, height: f32, visible: &[bool; 128], key: &str) -> Vec<(usize, usize)> {
+        // Pitches and key are both in chart coordinates. Transposition
+        // moves them together, so scale membership stays the same.
+        let in_key = |i| crate::guitar::in_major_key(i, key);
+        let pitches: Vec<_> = (0..128)
+            .rev()
+            .filter(|&i| self.weights[i] >= 0.5 && (visible[i] || in_key(i)))
+            .collect();
+        // Keep a stable axis for the whole passage whenever possible. Stagger
+        // close labels across the gutter before dropping any pitch guides.
+        let place = |order: &[usize]| {
+            let mut labels = Vec::new();
+            for &i in order {
+                if let Some(column) = (0..2).find(|&col| {
+                    labels.iter().all(|&(j, c): &(usize, usize)| {
+                        c != col || (self.offsets[i] - self.offsets[j]).abs() * height >= 13.
+                    })
+                }) {
+                    labels.push((i, column));
+                }
+            }
+            labels
+        };
+        let labels = place(&pitches);
+        if labels.len() == pitches.len() {
+            return labels;
+        }
+        // In very wide ranges, give pitches actually on screen first choice.
+        let mut prioritized = pitches;
+        prioritized.sort_by_key(|&i| (!visible[i], !in_key(i)));
+        place(&prioritized)
+    }
+}
+
 pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Display<'_>) {
     let Display {
         guitar,
@@ -436,11 +526,16 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
     let timeline = s.timeline();
     let show_lyrics = !aids.hide_vocal_cues && !aids.hide_lyrics;
     let two_lanes = show_lyrics && timeline.two_lanes;
-    let rows = if aids.hide_vocal_cues {
-        &timeline.instrumental_rows
+    let passages = if aids.hide_vocal_cues {
+        &timeline.instrumental_passages
     } else {
-        &timeline.all_rows
+        &timeline.all_passages
     };
+    let rows = PitchRows::new(
+        passages.iter(),
+        s.time(q + f64::from((65. - HEAD) / px)),
+        s.time(q + f64::from((1280. - HEAD) / px)),
+    );
     // Reserve a third text row only for charts with simultaneous lyrics and lead.
     let shared = show_lyrics && timeline.lead_overlaps_lyrics;
     let label_y = match (shared, two_lanes) {
@@ -449,9 +544,39 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
         _ => 523.,
     };
     let pitch_height = f32::min(188., label_y - 318.);
-    let py = |m: u8| 289. + pitch_height * rows.offsets[m as usize];
-    for &m in &rows.pitches {
-        v.line((66., py(m)), (1280., py(m)), 1., GRID)
+    let py = |m: usize| 289. + pitch_height * rows.offsets[m];
+    // Allow one pixel for rounding when converting the lyric margins back to time.
+    const LEFT: f32 = -300.;
+    const RIGHT: f32 = 1500.;
+    let from = s.time(q + f64::from((LEFT - HEAD - 1.) / px));
+    let to = s.time(q + f64::from((RIGHT - HEAD + 1.) / px));
+    let visible_notes = |ends: &[f64], notes: &[crate::song::TimedNote]| {
+        ends.partition_point(|&end| end < from)..notes.partition_point(|n| n.0 <= to)
+    };
+    let vocal_notes = if aids.hide_vocal_cues {
+        &[][..]
+    } else {
+        &s.notes[visible_notes(&timeline.note_ends, &s.notes)]
+    };
+    let instrumental_notes = s
+        .instrumentals
+        .iter()
+        .zip(&timeline.instrumental_ends)
+        .flat_map(|(part, ends)| &part.notes[visible_notes(ends, &part.notes)]);
+    let mut visible = [false; 128];
+    for &(a, z, m) in vocal_notes.iter().chain(instrumental_notes.clone()) {
+        if at(z) >= 65. && at(a) <= 1280. {
+            visible[m as usize] = true;
+        }
+    }
+    let labels = rows.labels(pitch_height, &visible, &s.key);
+    for &(m, _) in &labels {
+        v.line(
+            (66., py(m)),
+            (1280., py(m)),
+            1.,
+            GRID.gamma_multiply(rows.weights[m]),
+        );
     }
     let meter = s.beats_per_bar;
     for k in (q - HEAD as f64 / px as f64).floor() as i32
@@ -522,7 +647,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             return;
         }
         v.fill(
-            v.rect(l, py(m) - 6.7, (end - l - 2.).max(3.), 13.4),
+            v.rect(l, py(m as usize) - 6.7, (end - l - 2.).max(3.), 13.4),
             7.,
             if !counting && a <= t && t < z {
                 GOLD
@@ -531,25 +656,10 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
             },
         );
     };
-    // Allow one pixel for rounding when converting the lyric margins back to time.
-    const LEFT: f32 = -300.;
-    const RIGHT: f32 = 1500.;
-    let from = s.time(q + f64::from((LEFT - HEAD - 1.) / px));
-    let to = s.time(q + f64::from((RIGHT - HEAD + 1.) / px));
-    let visible_notes = |ends: &[f64], notes: &[crate::song::TimedNote]| {
-        ends.partition_point(|&end| end < from)..notes.partition_point(|n| n.0 <= to)
-    };
-    if !aids.hide_vocal_cues {
-        for note in &s.notes[visible_notes(&timeline.note_ends, &s.notes)] {
-            draw_note(note, BLUE);
-        }
+    for note in vocal_notes {
+        draw_note(note, BLUE);
     }
-    for note @ &(a, z, m) in s
-        .instrumentals
-        .iter()
-        .zip(&timeline.instrumental_ends)
-        .flat_map(|(part, ends)| &part.notes[visible_notes(ends, &part.notes)])
-    {
+    for note @ &(a, z, m) in instrumental_notes {
         draw_note(note, LAVENDER);
         let center = (at(a) + at(z)) * 0.5;
         if !(-30. ..=1310.).contains(&center) {
@@ -615,15 +725,17 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
     );
     v.fill(v.rect(0., 158., 65., 397.), 0., BG);
     v.txt(10., 249., left, "BAR", 14., GREY);
-    for &m in &rows.pitches {
-        let pitch = i16::from(m) + i16::from(guitar.semitones);
+    for (m, column) in labels {
+        let pitch = m as i16 + i16::from(guitar.semitones);
         let n = crate::guitar::pitch_name(pitch, &guitar.sounding_key);
+        let right = if column == 0 { 60. } else { 29. };
+        v.line((right + 2., py(m)), (66., py(m)), 1., GRID);
         v.txt(
-            10.,
+            right,
             py(m),
-            left,
+            Align2::RIGHT_CENTER,
             &format!("{n}{}", pitch.div_euclid(12) - 1),
-            13.,
+            12.,
             GREY,
         )
     }
@@ -801,6 +913,121 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pitch_rows_follow_whole_passages_and_ease_between_them() {
+        let parts = [
+            crate::song::PitchPassage {
+                start: 0.,
+                end: 10.,
+                pitches: vec![72, 84],
+            },
+            crate::song::PitchPassage {
+                start: 11.,
+                end: 20.,
+                pitches: vec![48, 60],
+            },
+        ];
+        let rows = |from, to| PitchRows::new(parts.iter(), from, to);
+        let high = rows(2., 8.);
+        assert_eq!(high.offsets, rows(4., 10.).offsets);
+        assert_eq!(high.weights[48], 0.);
+        let both = rows(8., 12.);
+        assert_eq!(both.weights[48], 1.);
+        assert_eq!(both.weights[84], 1.);
+        let entering = rows(6., 10.7);
+        assert!(high.offsets[72] > entering.offsets[72]);
+        assert!(entering.offsets[72] > both.offsets[72]);
+        let low = rows(11., 17.);
+        assert_eq!(low.weights[84], 0.);
+        assert_eq!(low.offsets[48], high.offsets[72]);
+        assert!(rows(22., 25.).labels(188., &[false; 128], "C").is_empty());
+    }
+
+    #[test]
+    fn opening_grid_is_stable_before_the_first_note() {
+        let part = crate::song::PitchPassage {
+            start: 20.,
+            end: 30.,
+            pitches: vec![60, 64, 67],
+        };
+        let rows = |t| PitchRows::new(std::iter::once(&part), t, t + 4.);
+        let first = rows(20.);
+        for t in [-6., 0., 15.7, 16.] {
+            let intro = rows(t);
+            assert_eq!(intro.weights, first.weights);
+            assert_eq!(intro.offsets, first.offsets);
+            assert_eq!(intro.labels(188., &[false; 128], "C").len(), 3);
+        }
+    }
+
+    #[test]
+    fn compatible_passages_keep_exactly_the_same_rows_across_rests() {
+        let mut song =
+            Song::load(std::path::Path::new("sample_songs/old-dan-tucker.json")).unwrap();
+        song.notes = vec![(1., 2., 55), (3., 5., 64), (11., 13., 60), (20., 22., 65)];
+        song.instrumentals = vec![
+            crate::song::Instrumental {
+                name: "Low".into(),
+                notes: vec![(25., 28., 46), (28., 30., 52)],
+            },
+            crate::song::Instrumental {
+                name: "High".into(),
+                notes: vec![(34., 37., 86)],
+            },
+        ];
+        let parts = &song.timeline().all_passages;
+        assert_eq!(parts.len(), 2);
+        let rows = |t| PitchRows::new(parts.iter(), t, t + 4.);
+        let first = rows(1.);
+        assert_eq!(first.weights[46], 1.);
+        assert_eq!(first.weights[86], 0.);
+        for t in [5., 5.3, 6., 10., 14., 20., 25.] {
+            assert_eq!(rows(t).offsets, first.offsets);
+        }
+        assert_eq!(rows(34.).weights[46], 0.);
+    }
+
+    #[test]
+    fn neighboring_pitches_keep_labels_even_in_a_short_panel() {
+        let part = crate::song::PitchPassage {
+            start: 1.,
+            end: 5.,
+            pitches: vec![54, 56, 57, 59, 60, 61],
+        };
+        let rows = PitchRows::new(std::iter::once(&part), 0., 3.);
+        let guides = rows.labels(188., &[false; 128], "A");
+        assert!(guides.iter().any(|&(m, _)| m == 61));
+        assert!(!guides.iter().any(|&(m, _)| m == 60));
+        for height in [157., 177., 188.] {
+            let labels = rows.labels(height, &[true; 128], "A");
+            assert_eq!(labels.len(), part.pitches.len());
+            for &(i, col) in &labels {
+                for &(j, other) in &labels {
+                    if i != j && col == other {
+                        assert!((rows.offsets[i] - rows.offsets[j]).abs() * height >= 13.);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dense_pitch_labels_prioritize_visible_notes() {
+        let part = crate::song::PitchPassage {
+            start: 1.,
+            end: 5.,
+            pitches: (44..=86).collect(),
+        };
+        let rows = PitchRows::new(std::iter::once(&part), 0., 3.);
+        let mut visible = [false; 128];
+        visible[59] = true;
+        visible[61] = true;
+        visible[60] = true;
+        let labels = rows.labels(157., &visible, "A");
+        assert!(labels.contains(&(61, 0)));
+        assert!(labels.contains(&(59, 1)));
+    }
 
     #[test]
     fn fonts_cover_every_character_in_the_interface() {
