@@ -89,7 +89,7 @@ impl Canvas {
         }
     }
 
-    fn diagram(&self, x: f32, shape: &str, col: Color32) {
+    fn diagram(&self, shape: &str, col: Color32) {
         let frets = shape.as_bytes();
         let base = if !frets.contains(&b'0')
             || *frets.iter().filter(|&&v| v != b'x').max().unwrap_or(&b'0') > b'4'
@@ -109,24 +109,17 @@ impl Canvas {
         for j in 0..=4 {
             let y = 54. + j as f32 * 21.;
             self.line(
-                (x, y),
-                (x + 105., y),
+                (0., y),
+                (105., y),
                 if j == 0 && base == 1 { 3. } else { 1.3 },
                 GREY,
             )
         }
         if base > 1 || barre {
-            self.txt(
-                x - 14.,
-                65.,
-                Align2::RIGHT_CENTER,
-                &base.to_string(),
-                16.,
-                col,
-            )
+            self.txt(-14., 65., Align2::RIGHT_CENTER, &base.to_string(), 16., col)
         }
         for (i, &v) in frets.iter().enumerate() {
-            let u = x + i as f32 * 21.;
+            let u = i as f32 * 21.;
             self.line((u, 54.), (u, 138.), 1.2, GREY);
             if v == b'x' {
                 self.txt(u, 36., Align2::CENTER_CENTER, "×", 18., col)
@@ -138,12 +131,7 @@ impl Canvas {
         if barre {
             let j = frets.iter().position(|&v| v != b'x').unwrap();
             self.fill(
-                self.rect(
-                    x + j as f32 * 21. - 7.,
-                    57.,
-                    (5 - j) as f32 * 21. + 14.,
-                    15.,
-                ),
+                self.rect(j as f32 * 21. - 7., 57., (5 - j) as f32 * 21. + 14., 15.),
                 8.,
                 col,
             )
@@ -151,7 +139,7 @@ impl Canvas {
         for (i, &v) in frets.iter().enumerate() {
             if v > b'0' && v <= b'9' {
                 self.p.circle_filled(
-                    self.pt(x + i as f32 * 21., 64.5 + (v - b'0' - base) as f32 * 21.),
+                    self.pt(i as f32 * 21., 64.5 + (v - b'0' - base) as f32 * 21.),
                     7.7 * self.k,
                     col,
                 );
@@ -160,7 +148,11 @@ impl Canvas {
     }
 }
 pub fn small_diagram(p: &Painter, center: Pos2, shape: &str) {
-    let k = 0.48;
+    draw_diagram(p, center, 0.48, shape, MINT);
+}
+
+// Position the diagram in the parent layout, but scale both axes equally.
+fn draw_diagram(p: &Painter, center: Pos2, k: f32, shape: &str, col: Color32) {
     let area = Rect::from_min_size(center - vec2(52.5, 82.) * k, vec2(105., 138.) * k);
     Canvas {
         p: p.clone(),
@@ -169,7 +161,7 @@ pub fn small_diagram(p: &Painter, center: Pos2, shape: &str) {
         y: k,
         k,
     }
-    .diagram(0., shape, MINT);
+    .diagram(shape, col);
 }
 
 pub fn time_at(s: &Song, t: f64, fraction: f32, zoom: f32) -> f64 {
@@ -460,7 +452,7 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
                 col,
             );
             if let Some(shape) = shape {
-                v.diagram(xx + 238., shape, col);
+                draw_diagram(&v.p, v.pt(xx + 290.5, 82.), v.k, shape, col);
             }
         } else {
             v.txt(xx, 84., left, "Final chord", 32., GREY)
@@ -913,6 +905,61 @@ pub fn draw(p: &Painter, r: Rect, s: &Song, clock: Clock, zoom: f32, display: Di
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_diagrams_keep_square_fret_cells() {
+        let song = Song::load(std::path::Path::new("sample_songs/old-dan-tucker.json")).unwrap();
+        let guitar = crate::guitar::Guitar::new(&song, 0, 0);
+        let ctx = Context::default();
+        setup(&ctx);
+        for width in [960., 1280., 2560.] {
+            let area = Rect::from_min_size(Pos2::ZERO, vec2(width, 720.));
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(area),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw(
+                        ui.painter(),
+                        area,
+                        &song,
+                        Clock::default(),
+                        1.,
+                        Display {
+                            guitar: &guitar,
+                            motion: CountInMotion::Stationary,
+                            repeat: None,
+                            aids: PracticeAids::default(),
+                        },
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            let mut frets = 0;
+            let mut strings = 0;
+            let cell = 21. * (width / 1280.).min(1.);
+            for item in output.shapes {
+                if let Shape::LineSegment {
+                    points: [a, b],
+                    stroke,
+                } = item.shape
+                {
+                    if a.y >= 158. || stroke.color != GREY {
+                        continue;
+                    }
+                    if a.y == b.y {
+                        assert!(((b.x - a.x) / 5. - cell).abs() < 0.01);
+                        frets += 1;
+                    } else {
+                        assert!(((b.y - a.y) / 4. - cell).abs() < 0.01);
+                        strings += 1;
+                    }
+                }
+            }
+            assert_eq!((frets, strings), (10, 12));
+        }
+    }
 
     #[test]
     fn pitch_rows_follow_whole_passages_and_ease_between_them() {
