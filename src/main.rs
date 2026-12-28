@@ -1128,7 +1128,7 @@ mod tests {
         screen.click_label("+");
         assert_eq!(screen.app.guitars[0].shape_key, "E");
         assert_eq!(screen.app.guitars[0].sounding_key, "F");
-        screen.click_label("Reset to chart");
+        screen.click_label("Reset key and capo");
         assert_eq!(screen.app.guitars[0].semitones, 0);
         assert_eq!(screen.app.guitars[0].capo, 0);
         assert!(!screen.app.playing);
@@ -1149,7 +1149,7 @@ mod tests {
         screen.click_label("+");
         assert!(screen.find("Capo 3 · E shapes").is_some());
         assert!(screen.app.playing && screen.app.clock.t == 6.);
-        screen.click_label("Reset capo");
+        screen.click_label("Reset key and capo");
         screen.key(Key::Escape);
         screen.app.play(true);
         assert!(screen.find("Start on F").is_some());

@@ -815,7 +815,7 @@ impl App {
         let mut choosing = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
         ui.horizontal(|ui| {
             ui.add_space(10.);
-            ui.label(format!("Original   {}", song.key));
+            ui.label(RichText::new(format!("Original   {}", song.key)).color(GREY));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let key = ui.add_sized(
                     [116., 32.],
@@ -858,7 +858,7 @@ impl App {
         ui.data_mut(|d| d.insert_temp(id, choosing));
         ui.horizontal(|ui| {
             ui.add_space(10.);
-            ui.label("Transpose");
+            ui.label(RichText::new("Transpose").color(WHITE));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 Stepper::Transpose
                     .show(ui, &mut semitones, -12..=12)
@@ -867,26 +867,14 @@ impl App {
         });
         ui.horizontal(|ui| {
             ui.add_space(10.);
-            ui.label("Capo");
+            ui.label(RichText::new("Capo").color(WHITE));
             ui.label(RichText::new(format!("{} shapes", guitar.shape_key)).color(MINT));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 Stepper::Capo.show(ui, &mut capo, 0..=crate::guitar::MAX_CAPO);
             });
         });
-        if menu_item(
-            ui,
-            "Reset capo",
-            &format!("Chart · {}", song.capo),
-            capo != song.capo,
-        ) {
-            capo = song.capo;
-        }
-        if menu_item(
-            ui,
-            "Reset to chart",
-            &song.key,
-            semitones != 0 || capo != song.capo,
-        ) {
+        let changed = semitones != 0 || capo != song.capo;
+        if menu_item(ui, "Reset key and capo", "", changed) {
             capo = song.capo;
             semitones = 0;
         }
