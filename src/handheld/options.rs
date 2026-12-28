@@ -47,13 +47,14 @@ pub enum Row {
     Step(String, String),
     Action(&'static str),
     // The key of the chart. The grid of keys is below it.
-    Keys(String),
+    // The original key, and the semitones from it.
+    Keys(String, i8),
 }
 
 impl Row {
     fn height(&self) -> f32 {
         match self {
-            Self::Keys(_) => 376.,
+            Self::Keys(..) => 376.,
             Self::Step(..) => 112.,
             _ => 94.,
         }
@@ -109,7 +110,7 @@ pub fn rows(app: &mut App, tab: Tab) -> Vec<Row> {
                 capo => format!("Capo {capo}"),
             };
             vec![
-                Row::Keys(song.key.clone()),
+                Row::Keys(song.key.clone(), app.guitars[app.index].semitones),
                 Row::Step(capo, format!("{} shapes", guitar.shape_key)),
                 Row::Action("Reset"),
             ]
@@ -316,7 +317,12 @@ impl Row {
                 click(button(ui, r, "action", GRID), Change::Press);
                 label(&p, r.center(), middle, name, 28., WHITE);
             }
-            Self::Keys(chart) => {
+            Self::Keys(chart, semitones) => {
+                if *semitones != 0 {
+                    let text = format!("Transpose {semitones:+}");
+                    let right = r.right_top() + vec2(0., 20.);
+                    label(&p, right, Align2::RIGHT_CENTER, &text, 24., WHITE);
+                }
                 let text = format!("Original key: {chart}");
                 label(
                     &p,

@@ -167,8 +167,17 @@ fn touches_do_the_same_as_buttons() {
     screens.touch("Key");
     screens.touch("A");
     assert_eq!(screens.app().guitars[0].sounding_key, "A");
+    let transpose = |screens: &mut Screens| {
+        let (_, shown) = screens.draw(vec![]);
+        let mut texts = shown.into_iter().map(|(text, _)| text);
+        texts.find(|text| text.starts_with("Transpose"))
+    };
+    let semitones = screens.app().guitars[0].semitones;
+    let shown = format!("Transpose {semitones:+}");
+    assert_eq!(transpose(&mut screens), Some(shown));
     screens.touch("Reset");
     assert_eq!(screens.app().guitars[0].semitones, 0);
+    assert_eq!(transpose(&mut screens), None);
     screens.touch("Options");
     assert_eq!(screens.handheld.page, Page::Player);
 }
