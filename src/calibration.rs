@@ -9,7 +9,7 @@ use crate::{
     toolbar::Stepper,
     view::{BG, GOLD, GREY, GRID, MINT, WHITE},
 };
-use eframe::egui::*;
+use egui::*;
 use std::sync::Arc;
 
 const BEAT: f64 = 0.75;

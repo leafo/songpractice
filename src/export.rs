@@ -6,11 +6,8 @@ use crate::{
     view,
 };
 use anyhow::{Result, anyhow, ensure};
-use eframe::{
-    egui::*,
-    egui_glow,
-    glow::{self, HasContext},
-};
+use egui::*;
+use egui_glow::glow::{self, HasContext};
 use std::{
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},

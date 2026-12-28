@@ -3,7 +3,8 @@ use crate::{
     song::Song,
     synth::Synth,
 };
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Context as _, Result, ensure};
+use sdl2::sys;
 use std::{
     ffi::c_void,
     path::Path,
@@ -17,11 +18,15 @@ use std::{
 };
 pub const RATE: usize = 44100;
 pub fn decode(path: &Path) -> Result<Vec<f32>> {
+    if let Some(samples) = crate::wav::read(path)? {
+        return Ok(samples);
+    }
     let result = Command::new("ffmpeg")
         .args(["-nostdin", "-v", "error", "-i"])
         .arg(path)
         .args(["-vn", "-ac", "2", "-ar", "44100", "-f", "f32le", "-"])
-        .output()?;
+        .output()
+        .context("Could not run ffmpeg")?;
     ensure!(
         result.status.success() && !result.stdout.is_empty(),
         "Decode failed: {}",
@@ -447,6 +452,58 @@ impl Position {
     }
 }
 
+// Stereo output that plays what is pushed to it, starting paused. The sdl2 crate only
+// works on the thread that opened the window. SDL lets any thread use an audio device.
+struct Queue(sys::SDL_AudioDeviceID);
+impl Queue {
+    fn open() -> Result<Self> {
+        unsafe {
+            ensure!(
+                sys::SDL_InitSubSystem(sys::SDL_INIT_AUDIO) == 0,
+                sdl2::get_error()
+            );
+            let mut spec: sys::SDL_AudioSpec = std::mem::zeroed();
+            spec.freq = RATE as i32;
+            spec.format = sys::AUDIO_F32SYS as sys::SDL_AudioFormat;
+            spec.channels = 2;
+            spec.samples = 512;
+            // SDL converts the sound if the device needs another format.
+            let id = sys::SDL_OpenAudioDevice(std::ptr::null(), 0, &spec, std::ptr::null_mut(), 0);
+            if id == 0 {
+                let error = sdl2::get_error();
+                sys::SDL_QuitSubSystem(sys::SDL_INIT_AUDIO);
+                anyhow::bail!(error);
+            }
+            Ok(Self(id))
+        }
+    }
+
+    fn resume(&self) {
+        unsafe { sys::SDL_PauseAudioDevice(self.0, 0) }
+    }
+
+    // Stereo frames that the device has not taken yet.
+    fn frames(&self) -> usize {
+        unsafe { sys::SDL_GetQueuedAudioSize(self.0) as usize / 8 }
+    }
+
+    fn push(&self, samples: &[f32]) -> Result<()> {
+        let bytes = std::mem::size_of_val(samples) as u32;
+        // SDL copies the samples before it returns.
+        let result = unsafe { sys::SDL_QueueAudio(self.0, samples.as_ptr().cast(), bytes) };
+        ensure!(result == 0, sdl2::get_error());
+        Ok(())
+    }
+}
+impl Drop for Queue {
+    fn drop(&mut self) {
+        unsafe {
+            sys::SDL_CloseAudioDevice(self.0);
+            sys::SDL_QuitSubSystem(sys::SDL_INIT_AUDIO);
+        }
+    }
+}
+
 fn stream(
     p: &Play,
     cached: &mut Option<(Arc<Song>, Vec<f32>)>,
@@ -460,16 +517,7 @@ fn stream(
     if previous.recording > 0. {
         recording(&p.song, cached)?;
     }
-    let sdl = sdl2::init().map_err(|e| anyhow!(e))?;
-    let audio = sdl.audio().map_err(|e| anyhow!(e))?;
-    let spec = sdl2::audio::AudioSpecDesired {
-        freq: Some(RATE as i32),
-        channels: Some(2),
-        samples: Some(512),
-    };
-    let queue = audio
-        .open_queue::<f32, _>(None, &spec)
-        .map_err(|e| anyhow!(e))?;
+    let queue = Queue::open()?;
     let rate = RATE as f64 / p.speed;
     let end = p.repeat.map_or(p.song.duration, |r| r.1);
     let frames = |t: f64| (t * rate).round() as usize;
@@ -488,6 +536,7 @@ fn stream(
     let mut updated = Instant::now();
     // When the last sound left the queue. It is still to be heard after the delay.
     let mut drained = None;
+    let mut empty = false;
     loop {
         let mut backing = Backing::new(&p.song, start, end, rate, p.semitones);
         let len = frames(end - start).max(1);
@@ -499,7 +548,13 @@ fn stream(
                 Err(mpsc::TryRecvError::Disconnected) => return Ok(None),
                 _ => {}
             }
-            let queued = queue.size() as usize / 8;
+            let queued = queue.frames();
+            // SDL plays silence without reporting it when the queue runs out.
+            let ran_out = running && queued == 0 && produced < len;
+            if ran_out && !empty {
+                eprintln!("The sound ran out at {:.1} s", sent as f64 / RATE as f64);
+            }
+            empty = ran_out;
             if !running && (queued >= 4096 || produced == len) {
                 queue.resume();
                 running = true;
@@ -572,7 +627,7 @@ fn stream(
                 *sample = sample.clamp(-1., 1.);
             }
             if !out.is_empty() {
-                queue.queue_audio(&out).map_err(|e| anyhow!(e))?;
+                queue.push(&out)?;
                 sent += out.len() / 2;
             }
         }

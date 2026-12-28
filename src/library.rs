@@ -6,7 +6,7 @@ use crate::{
     timing::Timing,
     view::{BG, GOLD, GREY, MINT, WHITE},
 };
-use eframe::egui::*;
+use egui::*;
 use std::{
     fmt,
     path::{Path, PathBuf},
@@ -165,10 +165,11 @@ impl Window {
     }
 }
 
-impl eframe::App for Window {
-    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+impl Window {
+    // `work` is the time the previous frame took, in seconds, without waiting for the screen.
+    pub fn show(&mut self, ui: &mut Ui, work: Option<f32>) {
         match &mut self.state {
-            State::Ready(app) => app.ui(ui, frame),
+            State::Ready(app) => app.show(ui, work),
             State::Problem(problem, checked) => {
                 if show(ui, problem, *checked) {
                     self.open(ui.ctx(), true);
@@ -178,10 +179,21 @@ impl eframe::App for Window {
         }
     }
 
-    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+    pub fn close(&mut self) {
         if let State::Ready(app) = &mut self.state {
-            app.on_exit(gl);
+            app.finish_timing();
         }
+    }
+}
+
+#[cfg(feature = "eframe-host")]
+impl eframe::App for Window {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        self.show(ui, frame.info().cpu_usage);
+    }
+
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.close();
     }
 }
 

@@ -2,7 +2,7 @@ use crate::{
     audio::Clock,
     song::{Line, Song},
 };
-use eframe::egui::{self, *};
+use egui::{self, *};
 pub const BG: Color32 = Color32::from_rgb(16, 25, 37);
 pub const MINT: Color32 = Color32::from_rgb(112, 226, 199);
 pub const GOLD: Color32 = Color32::from_rgb(255, 202, 112);

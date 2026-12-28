@@ -34,6 +34,27 @@ Pushing a tag such as `v0.1.0` builds the package and publishes the release. The
 tag must match the version in `Cargo.toml`. To build a package without a release,
 run the "Debian package" workflow by hand and download its artifact.
 
+## Running on the RG DS Plus/BananaOS (Experimental)
+
+
+Building it needs `aarch64-linux-gnu-gcc`, the `aarch64-unknown-linux-gnu` Rust
+target, `rsvg-convert`, FFmpeg and SSH access to the device:
+
+```sh
+export HANDHELD=root@<ip>
+make handheld-sysroot                     # copy the libraries to link against, once
+make handheld-deploy                      # build and install on the Apps shelf
+make handheld-songs SONGS='songs/*.json'  # convert and copy songs
+```
+
+After the first install, return to the menu's home screen so it finds the app.
+The interface is on the bottom touchscreen. Recordings are converted to WAV,
+because the device has no FFmpeg. Video export is disabled.
+
+For development, `/data/home/songpractice/dev.sh` on the device can set
+`ARGS="--timing"` and export `SONGPRACTICE_SCREENSHOT` with the path of a PPM file
+to save. The log is `/data/store/apps/songpractice/songpractice.log`.
+
 ## Checking charts and playback
 
 ```sh

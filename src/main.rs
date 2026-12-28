@@ -2,6 +2,8 @@ mod audio;
 mod calibration;
 mod export;
 mod guitar;
+#[cfg(feature = "sdl-host")]
+mod host_sdl;
 mod library;
 mod mixer;
 mod playhead;
@@ -12,9 +14,10 @@ mod synth;
 mod timing;
 mod toolbar;
 mod view;
+mod wav;
 use anyhow::{Context as _, Result, ensure};
 use audio::{Audio, Clock, Play};
-use eframe::egui::*;
+use egui::*;
 use library::{Library, Problem};
 use mixer::Mixer;
 use song::Song;
@@ -84,6 +87,16 @@ fn main() -> Result<()> {
     } else {
         Library::default_location()
     };
+    run(library, timing.is_some())
+}
+
+#[cfg(feature = "sdl-host")]
+fn run(library: Library, timing: bool) -> Result<()> {
+    host_sdl::run(|ctx| library::Window::new(ctx, library, timing))
+}
+
+#[cfg(not(feature = "sdl-host"))]
+fn run(library: Library, timing: bool) -> Result<()> {
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             // Matches the window to assets/songpractice.desktop.
@@ -101,7 +114,7 @@ fn main() -> Result<()> {
         options,
         Box::new(move |cc| {
             view::setup(&cc.egui_ctx);
-            let window = library::Window::new(&cc.egui_ctx, library, timing.is_some());
+            let window = library::Window::new(&cc.egui_ctx, library, timing);
             Ok(Box::new(window))
         }),
     )
@@ -420,11 +433,11 @@ impl App {
         }
     }
 }
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+impl App {
+    fn show(&mut self, ui: &mut Ui, work: Option<f32>) {
         // egui can run another pass to finish the layout of the same frame.
         if ui.ctx().current_pass_index() == 0 {
-            self.advance_clock(ui.ctx(), frame.info().cpu_usage);
+            self.advance_clock(ui.ctx(), work);
         }
         if let Some(job) = &mut self.export {
             ui.ctx()
@@ -459,11 +472,6 @@ impl eframe::App for App {
         }
     }
 
-    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        self.finish_timing();
-    }
-}
-impl App {
     fn advance_clock(&mut self, ctx: &Context, work: Option<f32>) {
         let now = Instant::now();
         let elapsed = (now - self.frame_start).as_secs_f64();

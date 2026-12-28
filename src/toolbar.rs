@@ -4,7 +4,7 @@ use crate::{
     song::Song,
     view::{self, BG, GOLD, GREY, GRID, MINT, WHITE},
 };
-use eframe::egui::*;
+use egui::*;
 
 pub const AIDS_MENU: &str = "practice_aids";
 pub const SOUND_MENU: &str = "sound_menu";
@@ -968,14 +968,14 @@ impl App {
                 ui.separator();
                 self.key_tools(ui);
                 ui.separator();
-                if menu_item(ui, "Fullscreen", "F", true) {
+                if cfg!(not(feature = "sdl-host")) && menu_item(ui, "Fullscreen", "F", true) {
                     toggle_fullscreen(ui.ctx());
                     ui.close();
                 }
                 if menu_item(ui, "Keyboard shortcuts", "F1", true) {
                     shortcuts = true;
                 }
-                if self.performing {
+                if self.performing || cfg!(feature = "sdl-host") {
                     return;
                 }
                 ui.separator();

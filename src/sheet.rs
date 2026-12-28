@@ -5,7 +5,7 @@ use crate::{
     toolbar::toggle_fullscreen,
     view::{GOLD, GREY, GRID, MINT, WHITE, small_diagram},
 };
-use eframe::egui::*;
+use egui::*;
 
 pub struct Sheet {
     pub size: usize,

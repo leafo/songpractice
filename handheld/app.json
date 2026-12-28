@@ -1,0 +1,10 @@
+{
+ "id": "songpractice",
+ "check": "songpractice",
+ "executable": ["songpractice"],
+ "keep": ["songpractice.log"],
+ "entry": "Song Practice.sh",
+ "launch": "launch.sh",
+ "media": { "image": "songpractice.png" },
+ "ports": false
+}

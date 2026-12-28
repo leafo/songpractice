@@ -1,5 +1,5 @@
 use crate::view::{BG, GREY, GRID, MINT, WHITE};
-use eframe::egui::*;
+use egui::*;
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Channel {

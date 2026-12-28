@@ -1,7 +1,7 @@
 // Frame timings for --timing. They stay in memory during playback, because
 // printing could itself delay a frame.
 use crate::{audio::Clock, time};
-use eframe::egui::{Context, FullOutput, Plugin, Vec2};
+use egui::{Context, FullOutput, Plugin, Vec2};
 use std::{
     fmt::Write,
     sync::{
@@ -73,7 +73,7 @@ impl Timing {
         self.open = None;
     }
 
-    // `work` is the time eframe measured for the previous frame, in seconds.
+    // `work` is the time the previous frame took without waiting for the screen, in seconds.
     pub fn begin_frame(
         &mut self,
         ctx: &Context,

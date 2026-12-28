@@ -2117,6 +2117,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "eframe",
+ "egui",
+ "egui_glow",
  "sdl2",
  "serde",
  "serde_json",
