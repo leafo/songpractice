@@ -167,7 +167,7 @@ fn touches_do_the_same_as_buttons() {
     screens.touch("Key");
     screens.touch("A");
     assert_eq!(screens.app().guitars[0].sounding_key, "A");
-    screens.touch("Reset to the chart");
+    screens.touch("Reset");
     assert_eq!(screens.app().guitars[0].semitones, 0);
     screens.touch("Options");
     assert_eq!(screens.handheld.page, Page::Player);
@@ -360,7 +360,7 @@ fn calibration_runs_on_the_bottom_screen() {
     screens.press(&[Press::A]);
     screens.draw(vec![]);
     let (top, bottom) = screens.draw(vec![]);
-    assert!(top[0].0.starts_with("Follow the steps"));
+    assert!(top[0].0.starts_with("Calibrating"));
     assert!(bottom.iter().any(|(text, _)| text.starts_with("1 / ")));
     let size = spread::SCREEN / 1.3;
     assert!(

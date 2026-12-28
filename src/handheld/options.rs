@@ -110,24 +110,21 @@ pub fn rows(app: &mut App, tab: Tab) -> Vec<Row> {
             vec![
                 Row::Keys(song.key.clone()),
                 Row::Step(capo, format!("{} shapes", guitar.shape_key)),
-                Row::Action("Reset to the chart"),
+                Row::Action("Reset"),
             ]
         }
         Tab::View => {
-            let zoom = Row::Step(
-                format!("{:.0}%", app.zoom * 100.),
-                "Zoom of the notes".into(),
-            );
+            let zoom = Row::Step(format!("{:.0}%", app.zoom * 100.), "Timeline zoom".into());
             let toggles = aids(app).map(|(name, on)| Row::Toggle(name, *on));
             [zoom].into_iter().chain(toggles).collect()
         }
         Tab::Delay => vec![
             Row::Step(
                 format!("{} ms", app.settings.current.audio_delay),
-                "The notes wait this long for the sound".into(),
+                "Audio delay".into(),
             ),
-            Row::Action("Measure it by tapping along"),
-            Row::Action("Reset to 0 ms"),
+            Row::Action("Calibrate"),
+            Row::Action("Reset to 0ms"),
         ],
     }
 }
@@ -315,7 +312,7 @@ impl Row {
                 label(&p, r.center(), middle, name, 28., WHITE);
             }
             Self::Keys(chart) => {
-                let text = format!("Key of the recording and chords. The chart is in {chart}.");
+                let text = format!("Original key: {chart}");
                 label(
                     &p,
                     r.min + vec2(0., 20.),

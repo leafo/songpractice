@@ -363,7 +363,7 @@ impl Handheld {
             return;
         };
         if app.calibration.is_some() {
-            let text = "Follow the steps on the bottom screen";
+            let text = "Calibrating audio delay";
             let center = ui.max_rect().center();
             label(&p, center, Align2::CENTER_CENTER, text, 34., GREY);
         } else if let (Page::Sheet, Some(sheet)) = (self.page, &self.sheet) {
