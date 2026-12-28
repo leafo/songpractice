@@ -30,6 +30,7 @@ Transcribe the melody the singer intends to sing, as you would write it for anot
 3. Establish the sounding key and identify which scale degrees recur in the clearest phrases. The melody may use a pentatonic scale, a full diatonic scale or a modal pattern. When a note is ambiguous, give more weight to the recurring intervals and pitches than to whether the note belongs to the underlying chord. Keep new scale degrees and chromatic notes when the melody supports them.
 4. Draft one representative melody for each repeated section. Compare all performances of that section and use the clearest examples to resolve uncertain phrases. Adapt the result to each repeat's syllable count, phrasing and deliberate melodic variations.
 5. Use pitch tracking and spectral analysis as supporting evidence for pitches, octaves and timing. Avoid rounding each measurement independently to the nearest semitone. If an estimate conflicts with what you hear, replay the passage at reduced speed without changing pitch. Check whether the tracker followed a guitar, backing harmony or overtone.
+6. Listen for tiny notes followed by gaps within a sung phrase. Carry the intended pitch through the vowel, simplify passing dips and retain real breaths and quick syllables. Check that the guide sounds singable and the note lengths communicate the rhythm on screen.
 
 ## 3. Encode the arrangement
 
