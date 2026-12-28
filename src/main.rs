@@ -2,6 +2,7 @@ mod audio;
 mod calibration;
 mod export;
 mod guitar;
+mod library;
 mod mixer;
 mod playhead;
 mod settings;
@@ -14,6 +15,7 @@ mod view;
 use anyhow::{Context as _, Result, ensure};
 use audio::{Audio, Clock, Play};
 use eframe::egui::*;
+use library::{Library, Problem};
 use mixer::Mixer;
 use song::Song;
 use std::{
@@ -73,22 +75,15 @@ fn main() -> Result<()> {
             args[1] == "--snapshot",
         );
     }
-    let mut app = if args.len() > 1 {
+    let library = if args.len() > 1 {
         ensure!(
             args.len() == 3,
             "Usage: songpractice [--timing] --library DIR"
         );
-        App::from_dir(Path::new(&args[2]))?
+        Library::Directory(std::path::absolute(&args[2])?)
     } else {
-        let root = if Path::new("songs").is_dir() || Path::new("sample_songs").is_dir() {
-            Path::new(".")
-        } else {
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-        };
-        App::from_default_library(root)?
+        Library::default_location()
     };
-    app.settings = settings::Store::load();
-    app.timing = timing.map(|_| timing::Timing::default());
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             // Matches the window to assets/songpractice.desktop.
@@ -106,10 +101,8 @@ fn main() -> Result<()> {
         options,
         Box::new(move |cc| {
             view::setup(&cc.egui_ctx);
-            if let Some(timing) = &app.timing {
-                timing.watch(&cc.egui_ctx);
-            }
-            Ok(Box::new(app))
+            let window = library::Window::new(&cc.egui_ctx, library, timing.is_some());
+            Ok(Box::new(window))
         }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
@@ -151,58 +144,50 @@ struct App {
     calibration: Option<calibration::Calibration>,
 }
 impl App {
-    fn from_default_library(root: &Path) -> Result<Self> {
+    // Samples are used only when there are no charts in `songs`.
+    fn from_default_library(root: &Path) -> Result<Self, Problem> {
         let personal = root.join("songs");
-        if personal.try_exists()? {
-            let paths = Self::chart_paths(&personal)?;
-            if !paths.is_empty() {
-                return Self::from_paths(paths);
+        match library::chart_paths(&personal) {
+            Ok(paths) => Self::from_paths(&personal, paths),
+            Err(problem) => {
+                let samples = root.join("sample_songs");
+                match library::chart_paths(&samples) {
+                    Ok(paths) => Self::from_paths(&samples, paths),
+                    Err(_) => Err(problem),
+                }
             }
         }
-        Self::from_dir(&root.join("sample_songs"))
     }
 
-    fn from_dir(dir: &Path) -> Result<Self> {
-        let paths = Self::chart_paths(dir)?;
-        ensure!(
-            !paths.is_empty(),
-            "No song files found in {}",
-            dir.display()
-        );
-        Self::from_paths(paths)
+    fn from_dir(dir: &Path) -> Result<Self, Problem> {
+        Self::from_paths(dir, library::chart_paths(dir)?)
     }
 
-    fn chart_paths(dir: &Path) -> Result<Vec<PathBuf>> {
-        let mut paths = std::fs::read_dir(dir)
-            .with_context(|| dir.display().to_string())?
-            .map(|entry| entry.map(|e| e.path()))
-            .collect::<std::io::Result<Vec<_>>>()?;
-        paths.retain(|p| p.extension().is_some_and(|x| x == "json"));
-        paths.sort();
-        Ok(paths)
-    }
-
-    fn from_paths(paths: Vec<PathBuf>) -> Result<Self> {
+    fn from_paths(dir: &Path, paths: Vec<PathBuf>) -> Result<Self, Problem> {
         let mut songs = Vec::new();
         let mut errors = Vec::new();
         for path in paths {
             match Song::load(&path) {
                 Ok(song) => songs.push(Arc::new(song)),
-                Err(err) => errors.push(format!("{}: {err:#}", path.display())),
+                Err(err) => {
+                    let name = path.file_name().unwrap().to_string_lossy();
+                    errors.push((name.into_owned(), format!("{err:#}")));
+                }
             }
         }
-        ensure!(
-            !songs.is_empty(),
-            "No valid songs found\n{}",
-            errors.join("\n")
-        );
+        if songs.is_empty() {
+            return Err(Problem::Invalid(dir.into(), errors));
+        }
         let mut app = Self::new(songs);
-        if let Some(first) = errors.first() {
-            eprintln!("Skipped invalid songs\n{}", errors.join("\n"));
-            app.error = format!("Skipped {first}");
+        if let Some((name, reason)) = errors.first() {
+            app.error = format!("Skipped {name}: {reason}");
             if errors.len() > 1 {
                 app.error
                     .push_str(&format!(" (+{} more)", errors.len() - 1));
+            }
+            eprintln!("Skipped invalid songs in {}", dir.display());
+            for (name, reason) in &errors {
+                eprintln!("{name}: {reason}");
             }
         }
         Ok(app)
@@ -725,7 +710,7 @@ mod tests {
         fs::create_dir(&dir)?;
         fs::write(dir.join("unfinished.json.draft"), "{")?;
         let error = App::from_dir(&dir).err().unwrap().to_string();
-        assert!(error.contains("No song files"));
+        assert!(error.contains("has no charts"));
 
         fs::write(dir.join("bad.json"), "{")?;
         let original = fs::read("sample_songs/old-dan-tucker.json")?;
