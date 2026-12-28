@@ -21,6 +21,8 @@ use std::{
 
 // How often to look for input while nothing moves on screen.
 const POLL: Duration = Duration::from_millis(16);
+// The same while the screens are off.
+const RESTING_POLL: Duration = Duration::from_millis(100);
 // How often to follow the sound while the screens don't move.
 const FOLLOW: Duration = Duration::from_millis(50);
 // SDL replaces a window's surface at its first swap and loses that frame.
@@ -71,6 +73,18 @@ impl Screen {
     fn pixels(&self) -> Vec2 {
         let (w, h) = self.window.drawable_size();
         vec2(w as f32, h as f32)
+    }
+
+    fn blacken(&mut self, gl: &GLContext) -> Result<()> {
+        self.window.gl_make_current(gl).map_err(sdl_error)?;
+        if let Some(painter) = &mut self.painter {
+            let (w, h) = self.window.drawable_size();
+            painter.clear([w, h], [0., 0., 0., 1.]);
+            self.window.gl_swap_window();
+        }
+        // For the first frame after this one.
+        self.owed = FIRST_FRAMES;
+        Ok(())
     }
 
     fn wants_drawing(&self) -> bool {
@@ -127,6 +141,33 @@ impl Screen {
     }
 }
 
+// The power switches of the screens' backlights.
+struct Backlights(Vec<PathBuf>);
+
+impl Backlights {
+    const ON: &str = "0";
+    const OFF: &str = "4";
+
+    fn find(folder: &Path) -> Self {
+        let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        Self(entries.map(|e| e.path().join("bl_power")).collect())
+    }
+
+    fn switch(&self, power: &str) {
+        for path in &self.0 {
+            if let Err(e) = std::fs::write(path, power) {
+                eprintln!("Could not switch {}: {e}", path.display());
+            }
+        }
+    }
+
+    // The system lights the screens after the lid was closed.
+    fn any_on(&self) -> bool {
+        let on = |path| std::fs::read_to_string(path).is_ok_and(|s| s.trim() == Self::ON);
+        self.0.iter().any(on)
+    }
+}
+
 pub fn run(open: impl FnOnce(&Context) -> library::Window) -> Result<()> {
     // Touches arrive as touches, and not a second time as a mouse.
     sdl2::hint::set("SDL_TOUCH_MOUSE_EVENTS", "0");
@@ -176,6 +217,8 @@ pub fn run(open: impl FnOnce(&Context) -> library::Window) -> Result<()> {
     let mut pump = sdl.event_pump().map_err(sdl_error)?;
     let mut pointer = Pointer::default();
     let mut pad = Pad::default();
+    let backlights = Backlights::find("/sys/class/backlight".as_ref());
+    let mut rest_in = Duration::MAX;
     let started = Instant::now();
     'frames: loop {
         let pixels = touchscreen.pixels();
@@ -190,7 +233,13 @@ pub fn run(open: impl FnOnce(&Context) -> library::Window) -> Result<()> {
             if touchscreen.owed + top.owed > 0 {
                 due = Instant::now();
             }
+            if app.resting() {
+                due = Instant::now() + Duration::from_secs(1);
+            } else if let Some(rest) = Instant::now().checked_add(rest_in) {
+                due = due.min(rest);
+            }
         }
+        let poll = if app.resting() { RESTING_POLL } else { POLL };
         loop {
             for event in pump.poll_iter() {
                 match event {
@@ -209,7 +258,7 @@ pub fn run(open: impl FnOnce(&Context) -> library::Window) -> Result<()> {
             if !events.is_empty() || !presses.is_empty() || now >= due {
                 break;
             }
-            std::thread::sleep(POLL.min(due - now));
+            std::thread::sleep(poll.min(due - now));
         }
         let time = started.elapsed().as_secs_f64();
         let scale = touchscreen.ctx.pixels_per_point();
@@ -227,6 +276,17 @@ pub fn run(open: impl FnOnce(&Context) -> library::Window) -> Result<()> {
             continue;
         };
         let input = !events.is_empty() || !presses.is_empty();
+        if app.resting() {
+            if !input && !backlights.any_on() {
+                continue;
+            }
+            app.wake(Instant::now());
+            backlights.switch(Backlights::ON);
+            // The input that wakes the screens does nothing else.
+            pad.held = None;
+            events.clear();
+            presses.clear();
+        }
         for press in presses {
             app.press(press, &touchscreen.ctx);
         }
@@ -237,9 +297,20 @@ pub fn run(open: impl FnOnce(&Context) -> library::Window) -> Result<()> {
         if app.quit {
             break;
         }
+        rest_in = app.rest_in(input, Instant::now());
+        if rest_in.is_zero() {
+            app.rest();
+            touchscreen.blacken(&gl)?;
+            top.blacken(&gl)?;
+            backlights.switch(Backlights::OFF);
+            continue;
+        }
         if input || top.wants_drawing() {
             top.draw(&gl, time, vec![], |ui| app.top(ui))?;
         }
+    }
+    if app.resting() {
+        backlights.switch(Backlights::ON);
     }
     app.window.close();
     for screen in [Some(&mut touchscreen), top.as_mut()].into_iter().flatten() {
@@ -443,6 +514,23 @@ impl Pointer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backlights_switch_together() {
+        let folder =
+            std::env::temp_dir().join(format!("songpractice-lights-{}", std::process::id()));
+        for name in ["backlight0", "backlight1"] {
+            std::fs::create_dir_all(folder.join(name)).unwrap();
+            std::fs::write(folder.join(name).join("bl_power"), "0\n").unwrap();
+        }
+        let backlights = Backlights::find(&folder);
+        assert!(backlights.any_on());
+        backlights.switch(Backlights::OFF);
+        assert!(!backlights.any_on());
+        std::fs::write(folder.join("backlight1/bl_power"), "0\n").unwrap();
+        assert!(backlights.any_on());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn stick_and_dpad_repeat_until_released() {

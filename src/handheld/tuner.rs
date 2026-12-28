@@ -134,6 +134,10 @@ impl Tuner {
         })
     }
 
+    pub fn hears(&self) -> bool {
+        self.follow.note.is_some()
+    }
+
     fn cents(&self) -> Option<f32> {
         let string = self.string()?;
         Some(100. * (self.follow.note? - f32::from(STRINGS[string].1)))

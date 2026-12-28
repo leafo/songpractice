@@ -372,6 +372,34 @@ fn tuner_opens_from_the_options_and_follows_the_strings() {
 }
 
 #[test]
+fn screens_go_off_when_nothing_happens() {
+    let mut screens = Screens::new();
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    let handheld = &mut screens.handheld;
+    assert_eq!(handheld.rest_in(true, at(0)), REST);
+    assert_eq!(handheld.rest_in(false, at(90)), Duration::from_secs(30));
+    assert_eq!(handheld.rest_in(false, at(120)), Duration::ZERO);
+    // Playing keeps them on, and the time starts when it ends.
+    handheld.press_player(Press::A);
+    assert_eq!(handheld.rest_in(false, at(1000)), REST);
+    handheld.press_player(Press::A);
+    assert_eq!(handheld.rest_in(false, at(1060)), Duration::from_secs(60));
+    handheld.open(Page::Sheet);
+    assert_eq!(handheld.rest_in(false, at(1060)), Duration::from_secs(540));
+
+    // The tuner stops listening while the screens are off.
+    handheld.open(Page::Tuner);
+    handheld.tuner.as_mut().unwrap().hear(110., 12);
+    assert_eq!(handheld.rest_in(false, at(2000)), REST);
+    handheld.rest();
+    assert!(handheld.resting() && handheld.tuner.is_none());
+    handheld.wake(at(3000));
+    assert!(!handheld.resting() && handheld.tuner.is_some());
+    assert_eq!(handheld.rest_in(false, at(3000)), REST);
+}
+
+#[test]
 fn quitting_asks_first_on_every_page() {
     let mut screens = Screens::new();
     for page in [

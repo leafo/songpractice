@@ -12,5 +12,13 @@ export SDL_GAMECONTROLLERCONFIG="190000004b4800000111000000010000,retrogame_joyp
 ARGS=""
 [ -f "$HOME/songpractice/dev.sh" ] && . "$HOME/songpractice/dev.sh"
 
+# A signal to quit reaches the app too. Wait for it, and light the screens in case it ended
+# while they were off.
+trap : TERM INT HUP
 # shellcheck disable=SC2086
-exec ./songpractice $ARGS --library "$HOME/songpractice/songs"
+./songpractice $ARGS --library "$HOME/songpractice/songs"
+status=$?
+for power in /sys/class/backlight/*/bl_power; do
+    echo 0 >"$power"
+done
+exit $status

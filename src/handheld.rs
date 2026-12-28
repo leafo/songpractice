@@ -20,6 +20,7 @@ use egui::*;
 use listen::Listener;
 use options::{Change, Tab};
 use spread::Spread;
+use std::time::{Duration, Instant};
 use tuner::Tuner;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -85,7 +86,16 @@ pub struct Handheld {
     battery: Battery,
     // Listens while its page is open.
     tuner: Option<Tuner>,
+    // The last input or sound.
+    active: Instant,
+    // The screens are off.
+    resting: bool,
 }
+
+// A picture that stays for long leaves a mark on the screens.
+const REST: Duration = Duration::from_secs(2 * 60);
+// The chord sheet is also for playing without the recording.
+const SHEET_REST: Duration = Duration::from_secs(10 * 60);
 
 fn current_bar(app: &App) -> usize {
     let s = &app.songs[app.index];
@@ -111,6 +121,8 @@ impl Handheld {
             quit: false,
             battery: Battery::find("/sys/class/power_supply".as_ref()),
             tuner: None,
+            active: Instant::now(),
+            resting: false,
         }
     }
 
@@ -139,6 +151,38 @@ impl Handheld {
 
     pub fn playing(&mut self) -> bool {
         self.window.app().is_some_and(|app| app.playing)
+    }
+
+    // The time until the screens go off, if nothing happens.
+    pub fn rest_in(&mut self, input: bool, now: Instant) -> Duration {
+        let sounding = self.tuner.as_ref().is_some_and(Tuner::hears);
+        if input || sounding || self.playing() {
+            self.active = now;
+        }
+        let limit = if self.page == Page::Sheet {
+            SHEET_REST
+        } else {
+            REST
+        };
+        limit.saturating_sub(now - self.active)
+    }
+
+    pub fn resting(&self) -> bool {
+        self.resting
+    }
+
+    pub fn rest(&mut self) {
+        self.resting = true;
+        // Closes the microphone.
+        self.tuner = None;
+    }
+
+    pub fn wake(&mut self, now: Instant) {
+        self.resting = false;
+        self.active = now;
+        if self.page == Page::Tuner {
+            self.open(Page::Tuner);
+        }
     }
 
     // Whether the bottom screen is out of date, apart from input.
