@@ -48,8 +48,8 @@ make handheld-songs SONGS='songs/*.json'  # convert and copy songs
 ```
 
 After the first install, return to the menu's home screen so it finds the app.
-The interface is on the bottom touchscreen. Recordings are converted to WAV,
-because the device has no FFmpeg. Video export is disabled.
+Recordings are converted to WAV, because the device has no FFmpeg. Video export is
+disabled.
 
 For development, `/data/home/songpractice/dev.sh` on the device can set
 `ARGS="--timing"` and export `SONGPRACTICE_SCREENSHOT` with the path of a PPM file

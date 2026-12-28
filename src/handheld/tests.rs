@@ -23,6 +23,7 @@ impl Screens {
         let app = handheld.window.app().unwrap();
         app.audio = Audio::disconnected();
         app.settings = Default::default();
+        handheld.battery = Battery::default();
         let mut screens = Self {
             handheld,
             top,
@@ -131,7 +132,7 @@ fn loop_is_the_current_section_until_its_bars_are_chosen() {
     assert_eq!((app.a, app.b), section);
     assert_eq!(app.clock.t, s.bar(section.0 - 1));
     let (top, _) = screens.draw(vec![]);
-    let label = format!("Loop {}–{}    100%", section.0, section.1);
+    let label = format!("Loop {}–{}    Speed 100%", section.0, section.1);
     assert!(top.iter().any(|(text, _)| *text == label));
 
     screens.press(&[Press::X, Press::R1, Press::L2, Press::Right, Press::R2]);
@@ -318,6 +319,23 @@ fn quitting_asks_first_on_every_page() {
     assert!(!screens.handheld.asking);
     screens.press(&[Press::Start, Press::A]);
     assert!(screens.handheld.quit && !screens.app().playing);
+}
+
+#[test]
+fn header_texts_stay_apart() {
+    let mut screens = Screens::new();
+    let app = screens.app();
+    let song = app.songs[0].clone();
+    app.guitars[0] = crate::guitar::Guitar::new(&song, 10, 0);
+    (app.a, app.b, app.repeat) = (80, song.bars(), true);
+    app.seek(song.bar(song.bars() - 1));
+    let (top, _) = screens.draw(vec![]);
+    let mut header: Vec<_> = top.iter().filter(|(_, r)| r.center().y < 45.).collect();
+    header.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+    assert_eq!(header.len(), 3, "{header:?}");
+    for pair in header.windows(2) {
+        assert!(pair[0].1.right() + 10. < pair[1].1.left(), "{header:?}");
+    }
 }
 
 #[test]

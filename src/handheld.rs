@@ -1,5 +1,6 @@
 // The layout for a handheld with two 1024x768 screens. The top one shows the music and
 // the bottom one is a touchscreen with the controls. Every control also has a button.
+mod battery;
 mod controls;
 mod options;
 mod spread;
@@ -11,6 +12,7 @@ use crate::{
     time, toolbar,
     view::{self, BG, GOLD, GREY, GRID, MINT, WHITE},
 };
+use battery::Battery;
 use controls::*;
 use egui::*;
 use options::{Change, Tab};
@@ -74,6 +76,7 @@ pub struct Handheld {
     // Asking whether to quit.
     asking: bool,
     pub quit: bool,
+    battery: Battery,
 }
 
 fn current_bar(app: &App) -> usize {
@@ -98,6 +101,7 @@ impl Handheld {
             shown: None,
             asking: false,
             quit: false,
+            battery: Battery::find("/sys/class/power_supply".as_ref()),
         }
     }
 
@@ -365,7 +369,11 @@ impl Handheld {
         } else if let (Page::Sheet, Some(sheet)) = (self.page, &self.sheet) {
             sheet.draw(&p, 2 * self.sheet_page);
         } else {
-            draw_music(&p, app);
+            let battery = self.battery.reading();
+            draw_music(&p, app, battery);
+            if battery.is_some() {
+                ui.ctx().request_repaint_after(battery::REFRESH);
+            }
             if app.playing {
                 ui.ctx().request_repaint();
             }
@@ -533,7 +541,7 @@ fn loop_bars(app: &App, chosen: bool) -> (usize, usize) {
     }
 }
 
-fn draw_music(p: &Painter, app: &App) {
+fn draw_music(p: &Painter, app: &App, battery: Option<battery::Reading>) {
     let s = &*app.songs[app.index];
     let guitar = &app.guitars[app.index];
     let clock = app.clock;
@@ -541,13 +549,19 @@ fn draw_music(p: &Painter, app: &App) {
     let aids = app.aids;
 
     let right = if app.repeat {
-        format!("Loop {}–{}    {}%", app.a, app.b, app.speed)
+        format!("Loop {}–{}    Speed {}%", app.a, app.b, app.speed)
     } else {
-        format!("{}%", app.speed)
+        format!("Speed {}%", app.speed)
     };
-    let right = label(p, pos2(1000., 30.), Align2::RIGHT_CENTER, &right, 28., GOLD);
+    let mut edge = pos2(1000., 30.);
+    if let Some(reading) = battery {
+        let r = Align2::RIGHT_CENTER.anchor_size(edge, battery::SIZE);
+        battery::draw(p, r, reading);
+        edge.x = r.left() - 24.;
+    }
+    let right = label(p, edge, Align2::RIGHT_CENTER, &right, 28., GOLD);
     let section = &s.sections[s.section(clock.t)].1;
-    fit(
+    let left = fit(
         p,
         pos2(24., 30.),
         Align2::LEFT_CENTER,
@@ -557,14 +571,33 @@ fn draw_music(p: &Painter, app: &App) {
         300.,
     );
     if aids.visual_metronome {
-        let beats = Rect::from_min_max(pos2(340., 12.), pos2(right.left() - 24., 48.));
+        let beats = Rect::from_min_max(
+            pos2(left.right().max(316.) + 24., 12.),
+            pos2(right.left() - 24., 48.),
+        );
         view::draw_beats(p, beats, s, clock);
     } else {
         let mut text = format!("Bar {} of {}", current_bar(app), s.bars());
         if guitar.capo > 0 {
             text += &format!("    Capo {}", guitar.capo);
         }
-        label(p, pos2(512., 30.), Align2::CENTER_CENTER, &text, 28., WHITE);
+        // In the middle of the screen, or of the space that is left.
+        let (from, to) = (left.right() + 24., right.left() - 24.);
+        let half = crate::sheet::measure(p, &text, 28.) / 2.;
+        let x = if from + half <= to - half {
+            512_f32.clamp(from + half, to - half)
+        } else {
+            (from + to) / 2.
+        };
+        fit(
+            p,
+            pos2(x, 30.),
+            Align2::CENTER_CENTER,
+            &text,
+            28.,
+            WHITE,
+            to - from,
+        );
     }
 
     let (now, next, looping) = view::chord_cues(s, clock.t, repeat);
