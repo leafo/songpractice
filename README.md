@@ -32,7 +32,7 @@ launcher. Video exports are saved to `~/exports`.
 
 Pushing a tag such as `v0.1.0` builds the package and publishes the release. The
 tag must match the version in `Cargo.toml`. To build a package without a release,
-run the "Debian package" workflow by hand and download its artifact.
+run the "Packages" workflow by hand and download its artifact.
 
 ## Running on the RG DS Plus/BananaOS (Experimental)
 
