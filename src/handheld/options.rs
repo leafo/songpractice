@@ -5,7 +5,7 @@ use crate::{
     guitar::{Guitar, MAX_CAPO, key_choices},
     mixer::Channel,
     settings::MAX_AUDIO_DELAY,
-    view::{GREY, GRID, MINT, PANEL, WHITE},
+    view::{GREY, GRID, MINT, WHITE},
 };
 use egui::*;
 
@@ -37,6 +37,7 @@ pub enum Change {
     Less,
     More,
     Pick(usize),
+    Volume(u8),
 }
 
 pub enum Row {
@@ -151,12 +152,15 @@ pub fn change(app: &mut App, tab: Tab, row: usize, change: Change) {
         }
         (Tab::Sound, _) => {
             if let Some((_, channel)) = channels(app).into_iter().nth(row - 1) {
-                if change == Change::Press {
-                    channel.enabled = !channel.enabled;
-                } else {
-                    channel.volume = step(channel.volume.into(), change, 10, 0..=100) as u8;
-                    channel.enabled |= channel.volume > 0;
+                match change {
+                    Change::Press => {
+                        channel.enabled = !channel.enabled;
+                        return;
+                    }
+                    Change::Volume(volume) => channel.volume = volume,
+                    _ => channel.volume = step(channel.volume.into(), change, 10, 0..=100) as u8,
                 }
+                channel.enabled |= channel.volume > 0;
             }
         }
         (Tab::Key, _) => {
@@ -269,13 +273,17 @@ impl Row {
                 }
             }
             Self::Level(name, channel) => {
-                let [toggle, less, value, more] = columns_with_gap(r, 8., [0., 96., 150., 96.]);
+                let [toggle, level] = columns_with_gap(r, 8., [0., 358.]);
                 focus = toggle;
                 click(on_off(ui, toggle, name, channel.enabled), Change::Press);
-                click(button(ui, less, "less", GRID), Change::Less);
-                Icon::Minus.paint(&p, less.center(), 15., WHITE);
-                click(button(ui, more, "more", GRID), Change::More);
-                Icon::Plus.paint(&p, more.center(), 15., WHITE);
+                let Stepper { less, more, value } = stepper(ui, level, 96.);
+                click(less, Change::Less);
+                click(more, Change::More);
+                if let Some(volume) = slide(ui, value, channel.volume)
+                    && volume != channel.volume
+                {
+                    change = Some(Change::Volume(volume));
+                }
                 let (ink, fill) = if channel.enabled {
                     (WHITE, MINT)
                 } else {
@@ -297,13 +305,10 @@ impl Row {
             }
             Self::Toggle(name, on) => click(on_off(ui, r, name, *on), Change::Press),
             Self::Step(value, note) => {
-                let [less, middle_part, more] = columns_with_gap(r, 4., [112., 0., 112.]);
-                click(button(ui, less, "less", GRID), Change::Less);
-                Icon::Minus.paint(&p, less.center(), 18., WHITE);
-                click(button(ui, more, "more", GRID), Change::More);
-                Icon::Plus.paint(&p, more.center(), 18., WHITE);
-                p.rect_filled(middle_part, 14., PANEL);
-                let c = middle_part.center();
+                let step = stepper(ui, r, 112.);
+                click(step.less, Change::Less);
+                click(step.more, Change::More);
+                let c = step.value.center();
                 label(&p, c - vec2(0., 16.), middle, value, 36., WHITE);
                 label(&p, c + vec2(0., 24.), middle, note, 24., MINT);
             }

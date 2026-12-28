@@ -765,12 +765,9 @@ fn player(ui: &mut Ui, r: Rect, app: &mut App, chosen: bool) -> (Option<Press>, 
     glyph(&p, c + vec2(140., 0.), "A", BG);
 
     let [speed, repeat, start, end] = columns(practice, [404., 0., 140., 140.]);
-    let [less, value, more] = columns_with_gap(speed, 4., [112., 0., 112.]);
-    press(button(ui, less, "slower", GRID), Press::Down);
-    Icon::Minus.paint(&p, less.center(), 18., WHITE);
-    press(button(ui, more, "faster", GRID), Press::Up);
-    Icon::Plus.paint(&p, more.center(), 18., WHITE);
-    p.rect_filled(value, 14., view::PANEL);
+    let Stepper { less, more, value } = stepper(ui, speed, 112.);
+    press(less, Press::Down);
+    press(more, Press::Up);
     let percent = format!("{}%", app.speed);
     let middle = Align2::CENTER_CENTER;
     label(

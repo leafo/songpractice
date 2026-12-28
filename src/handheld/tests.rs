@@ -285,6 +285,53 @@ fn dragging_scrolls_the_songs_without_opening_one() {
 }
 
 #[test]
+fn sliding_from_the_percentage_sets_the_volume() {
+    let mut screens = Screens::new();
+    screens.handheld.open(Page::Options(Tab::Sound));
+    let percentage = |screens: &mut Screens| {
+        let (_, shown) = screens.draw(vec![]);
+        let mut all = shown.iter().filter(|(text, _)| text.ends_with('%'));
+        // The second is the synth chords, which are off.
+        all.nth(1).unwrap().1.center()
+    };
+    // Extra frames, for egui to know the size of the list.
+    percentage(&mut screens);
+    let start = percentage(&mut screens);
+    let finger = |screens: &mut Screens, moves: &[Vec2]| {
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        screens.draw(vec![Event::PointerMoved(start), button(start, true)]);
+        for &by in moves {
+            screens.draw(vec![Event::PointerMoved(start + by)]);
+        }
+        let end = start + *moves.last().unwrap();
+        screens.draw(vec![button(end, false), Event::PointerGone]);
+        let chords = screens.app().mix.chords;
+        (chords.enabled, chords.volume)
+    };
+    // A tap, and a slide up or down that goes sideways later.
+    assert_eq!(finger(&mut screens, &[vec2(3., 2.)]), (false, 100));
+    assert_eq!(percentage(&mut screens).y, start.y);
+    let scroll = [vec2(0., -20.), vec2(0., -60.), vec2(-150., -60.)];
+    assert_eq!(finger(&mut screens, &scroll), (false, 100));
+    assert!(percentage(&mut screens).y < start.y);
+    finger(&mut screens, &[vec2(0., 20.), vec2(0., 300.)]);
+    assert_eq!(percentage(&mut screens).y, start.y);
+
+    // The slide goes on outside the percentage, and doesn't scroll.
+    let left = [vec2(-12., 0.), vec2(-100., -20.), vec2(-190., -60.)];
+    assert_eq!(finger(&mut screens, &left), (true, 40));
+    assert_eq!(percentage(&mut screens).y, start.y);
+    assert_eq!(finger(&mut screens, &[vec2(40., 0.)]), (true, 50));
+    assert_eq!(finger(&mut screens, &[vec2(-400., 0.)]), (true, 0));
+    assert_eq!(finger(&mut screens, &[vec2(400., 0.)]), (true, 100));
+}
+
+#[test]
 fn quitting_asks_first_on_every_page() {
     let mut screens = Screens::new();
     for page in [

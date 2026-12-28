@@ -1,7 +1,7 @@
 // Large buttons, labels and rows for the touchscreen. Positions are in pixels.
 use crate::{
     toolbar::MINT_FILL,
-    view::{BG, GRID, MINT, WHITE},
+    view::{BG, GRID, MINT, PANEL, WHITE},
 };
 use egui::*;
 
@@ -45,14 +45,54 @@ pub fn on_ink(on: bool) -> Color32 {
 }
 
 pub fn button(ui: &mut Ui, r: Rect, id: impl AsIdSalt, fill: Color32) -> Response {
+    segment(ui, r, id, fill, CornerRadius::same(RADIUS as u8))
+}
+
+fn segment(
+    ui: &mut Ui,
+    r: Rect,
+    id: impl AsIdSalt,
+    fill: Color32,
+    corners: CornerRadius,
+) -> Response {
     let res = ui.interact(r, ui.id().with(id), Sense::click());
     let fill = if res.is_pointer_button_down_on() {
         fill.lerp_to_gamma(if fill == MINT { BG } else { WHITE }, 0.2)
     } else {
         fill
     };
-    ui.painter().rect_filled(r, RADIUS, fill);
+    ui.painter().rect_filled(r, corners, fill);
     res
+}
+
+pub struct Stepper {
+    pub less: Response,
+    pub more: Response,
+    // For the caller to draw the value in.
+    pub value: Rect,
+}
+
+// Minus and plus joined to the value between them.
+pub fn stepper(ui: &mut Ui, r: Rect, side: f32) -> Stepper {
+    let radius = RADIUS as u8;
+    let left = CornerRadius {
+        nw: radius,
+        sw: radius,
+        ..CornerRadius::ZERO
+    };
+    let right = CornerRadius {
+        ne: radius,
+        se: radius,
+        ..CornerRadius::ZERO
+    };
+    let [minus, value, plus] = columns_with_gap(r, 2., [side, 0., side]);
+    let less = segment(ui, minus, "less", GRID, left);
+    let more = segment(ui, plus, "more", GRID, right);
+    let p = ui.painter();
+    Icon::Minus.paint(p, minus.center(), 18., WHITE);
+    Icon::Plus.paint(p, plus.center(), 18., WHITE);
+    p.rect_filled(value, 0., PANEL);
+    Stepper { less, more, value }
 }
 
 pub fn outline(p: &Painter, r: Rect) {
@@ -205,6 +245,56 @@ impl Icon {
             }
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum Slide {
+    // Pressed, and not moved far enough to tell a slide from a scroll.
+    Pressed(Pos2),
+    Sliding { from: f32, percent: u8 },
+}
+
+// Returns the new percentage while a finger slides sideways from `r`. A finger that moves
+// up or down first scrolls the list instead.
+pub fn slide(ui: &mut Ui, r: Rect, percent: u8) -> Option<u8> {
+    const START: f32 = 10.;
+    const STEP: f32 = 15.;
+    let id = ui.id().with("slide");
+    let res = ui.interact(r, id, Sense::click());
+    let (pressed, down, pos) = ui.input(|i| {
+        let p = &i.pointer;
+        (p.primary_pressed(), p.primary_down(), p.interact_pos())
+    });
+    let pos = pos?;
+    let mut state = ui.data(|d| d.get_temp::<Slide>(id));
+    if pressed && res.is_pointer_button_down_on() {
+        state = Some(Slide::Pressed(pos));
+    }
+    if let Some(Slide::Pressed(origin)) = state
+        && down
+    {
+        let moved = pos - origin;
+        if moved.abs().max_elem() >= START {
+            state = (moved.x.abs() > moved.y.abs()).then(|| {
+                // Takes the drag from the list.
+                ui.ctx().set_dragged_id(id);
+                let from = origin.x + START * moved.x.signum();
+                Slide::Sliding { from, percent }
+            });
+        }
+    }
+    let mut new = None;
+    if let Some(Slide::Sliding { from, percent }) = state {
+        let steps = ((pos.x - from) / STEP).round() as i32;
+        new = Some((i32::from(percent) + 5 * steps).clamp(0, 100) as u8);
+    }
+    ui.data_mut(|d| match state {
+        Some(state) if down => {
+            d.insert_temp(id, state);
+        }
+        _ => d.remove::<Slide>(id),
+    });
+    new
 }
 
 // A list to scroll by dragging. Rows come from `next_row`.
