@@ -1222,7 +1222,7 @@ mod tests {
         let preview = song.lyrics[2].words.join(" ");
         song.instrumentals.push(song::Instrumental {
             name: "Lead".into(),
-            notes: vec![(0., second + 1., 61)],
+            notes: vec![(0., second + 1., 61).into()],
         });
         screen.app.songs[0] = Arc::new(song);
         screen.app.seek(0.5);
@@ -1247,7 +1247,7 @@ mod tests {
         let word = song.lyrics[0].words[0].clone();
         song.instrumentals.push(song::Instrumental {
             name: "Lead".into(),
-            notes: vec![(start, start + 0.4, 61)],
+            notes: vec![(start, start + 0.4, 61).into()],
         });
         screen.app.songs[0] = Arc::new(song);
         screen.app.seek(start + 0.1);

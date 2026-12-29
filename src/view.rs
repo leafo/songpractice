@@ -583,6 +583,33 @@ fn draw_header(v: &Canvas, s: &Song, clock: Clock, display: &Display<'_>) {
     }
 }
 
+fn draw_slide(p: &Painter, mut points: Vec<Pos2>, width: f32, color: Color32) {
+    let radius = width * 0.5;
+    let last = points.len() - 1;
+    // Inset the round caps to preserve a gap between separate attacks.
+    let inset = |a: Pos2, b: Pos2| a.lerp(b, (radius / a.distance(b)).min(0.45));
+    points[0] = inset(points[0], points[1]);
+    points[last] = inset(points[last], points[last - 1]);
+
+    let mut path = Vec::with_capacity(2 + 9 * (points.len() - 2));
+    path.push(points[0]);
+    // A short quadratic around each joint leaves the middle of the slide straight.
+    for &[a, b, c] in points.array_windows() {
+        let trim = |other| b.lerp(other, (width * 1.25 / b.distance(other)).min(0.48));
+        let left = trim(a);
+        let right = trim(c);
+        for step in 0..=8 {
+            let t = step as f32 / 8.;
+            path.push(left.lerp(b, t).lerp(b.lerp(right, t), t));
+        }
+    }
+    path.push(points[last]);
+    p.add(Shape::line(path, Stroke::new(width, color)));
+    for end in [points[0], points[last]] {
+        p.circle_filled(end, radius, color);
+    }
+}
+
 // The timeline with the lyrics below it.
 fn draw_music(v: &Canvas, look: &Look, s: &Song, clock: Clock, zoom: f32, display: &Display<'_>) {
     let &Display {
@@ -642,7 +669,7 @@ fn draw_music(v: &Canvas, look: &Look, s: &Song, clock: Clock, zoom: f32, displa
     let from = s.time(q + f64::from((LEFT - look.head - 1.) / px));
     let to = s.time(q + f64::from((right_edge - look.head + 1.) / px));
     let visible_notes = |ends: &[f64], notes: &[crate::song::TimedNote]| {
-        ends.partition_point(|&end| end < from)..notes.partition_point(|n| n.0 <= to)
+        ends.partition_point(|&end| end < from)..notes.partition_point(|n| n.start <= to)
     };
     let vocal_notes = if aids.hide_vocal_cues {
         &[][..]
@@ -655,9 +682,11 @@ fn draw_music(v: &Canvas, look: &Look, s: &Song, clock: Clock, zoom: f32, displa
         .zip(&timeline.instrumental_ends)
         .flat_map(|(part, ends)| &part.notes[visible_notes(ends, &part.notes)]);
     let mut visible = [false; 128];
-    for &(a, z, m) in vocal_notes.iter().chain(instrumental_notes.clone()) {
-        if at(z) >= 65. && at(a) <= look.width {
-            visible[m as usize] = true;
+    for n in vocal_notes.iter().chain(instrumental_notes.clone()) {
+        if at(n.end) >= 65. && at(n.start) <= look.width {
+            for pitch in n.pitches() {
+                visible[pitch as usize] = true;
+            }
         }
     }
     let labels = rows.labels(pitch_height * 13. / look.label_gap, &visible, &s.key);
@@ -733,52 +762,71 @@ fn draw_music(v: &Canvas, look: &Look, s: &Song, clock: Clock, zoom: f32, displa
             if on { MINT } else { WHITE },
         );
     }
-    let draw_note = |&(a, z, m): &crate::song::TimedNote, color: Color32| {
-        let l = at(a);
-        let end = at(z);
-        if end < 0. || l > look.width {
-            return;
+    let note_color = |a, b, base| {
+        if !counting && a <= t && t < b {
+            GOLD
+        } else {
+            base
         }
+    };
+    let bar = |n: &crate::song::TimedNote, color| {
+        let l = at(n.start);
         v.fill(
             v.rect(
                 l,
-                py(m as usize) - look.note / 2.,
-                (end - l - 2.).max(3.),
+                py(n.pitch as usize) - look.note / 2.,
+                (at(n.end) - l - 2.).max(3.),
                 look.note,
             ),
             7.,
-            if !counting && a <= t && t < z {
-                GOLD
-            } else {
-                color
-            },
-        );
-    };
-    for note in vocal_notes {
-        draw_note(note, BLUE);
-    }
-    for note @ &(a, z, m) in instrumental_notes {
-        draw_note(note, LAVENDER);
-        let center = (at(a) + at(z)) * 0.5;
-        if !(-30. ..=look.width + 30.).contains(&center) {
-            continue;
-        }
-        let color = if !counting && a <= t && t < z {
-            GOLD
-        } else {
-            LAVENDER
-        };
-        v.txt(
-            center,
-            label_y,
-            mid,
-            crate::guitar::pitch_name(
-                i16::from(m) + i16::from(guitar.semitones),
-                &guitar.sounding_key,
-            ),
-            24. * zoom.min(1.),
             color,
         );
+    };
+    for n in vocal_notes {
+        bar(n, note_color(n.start, n.end, BLUE));
+    }
+    for n in instrumental_notes {
+        if at(n.end) < 0. || at(n.start) > look.width {
+            continue;
+        }
+        let color = note_color(n.start, n.end, LAVENDER);
+        let label = |x, pitch: u8, size| {
+            v.txt(
+                x,
+                label_y,
+                mid,
+                crate::guitar::pitch_name(
+                    i16::from(pitch) + i16::from(guitar.semitones),
+                    &guitar.sounding_key,
+                ),
+                size,
+                color,
+            );
+        };
+        let size = 24. * zoom.min(1.);
+        if n.slides.is_empty() {
+            bar(n, color);
+            label((at(n.start) + at(n.end)) * 0.5, n.pitch, size);
+            continue;
+        }
+
+        let mut x = at(n.start);
+        let mut pitch = n.pitch;
+        let mut previous_gap = f32::INFINITY;
+        for &crate::song::Slide(_, to, target) in &n.slides {
+            let next = at(to);
+            let gap = next - x;
+            label(x, pitch, size.min(previous_gap.min(gap) * 0.75));
+            previous_gap = gap;
+            x = next;
+            pitch = target;
+        }
+        label(x, pitch, size.min(previous_gap * 0.75));
+        let points = n
+            .points()
+            .map(|(time, pitch)| v.pt(at(time), py(pitch as usize)))
+            .collect();
+        draw_slide(&v.p, points, look.note * v.y, color);
     }
     let mut right = [-10000.; 2];
     let timed_lyrics = if show_lyrics {
@@ -934,8 +982,8 @@ fn draw_music(v: &Canvas, look: &Look, s: &Song, clock: Clock, zoom: f32, displa
         }
         s.instrumentals
             .iter()
-            .filter(|part| part.notes[0].0 > t && at(part.notes[0].0) <= look.width)
-            .min_by(|a, b| a.notes[0].0.total_cmp(&b.notes[0].0))
+            .filter(|part| part.notes[0].start > t && at(part.notes[0].start) <= look.width)
+            .min_by(|a, b| a.notes[0].start.total_cmp(&b.notes[0].start))
     });
     if let Some(part) = instrumental {
         if display.primary.is_none() {
@@ -1150,20 +1198,25 @@ mod tests {
     fn compatible_passages_keep_exactly_the_same_rows_across_rests() {
         let mut song =
             Song::load(std::path::Path::new("sample_songs/old-dan-tucker.json")).unwrap();
-        song.notes = vec![(1., 2., 55), (3., 5., 64), (11., 13., 60), (20., 22., 65)];
+        song.notes = vec![
+            (1., 2., 55).into(),
+            (3., 5., 64).into(),
+            (11., 13., 60).into(),
+            (20., 22., 65).into(),
+        ];
         song.instrumentals = vec![
             crate::song::Instrumental {
                 name: "Low".into(),
-                notes: vec![(25., 28., 46), (28., 30., 52)],
+                notes: vec![(25., 28., 46).into(), (28., 30., 52).into()],
             },
             crate::song::Instrumental {
                 name: "High".into(),
-                notes: vec![(34., 37., 86)],
+                notes: vec![(34., 37., 86).into()],
             },
         ];
         let parts = &song.timeline().all_passages;
         assert_eq!(parts.len(), 2);
-        let rows = |t| PitchRows::new(&parts, t, t + 4.);
+        let rows = |t| PitchRows::new(parts, t, t + 4.);
         let first = rows(1.);
         assert_eq!(first.weights[46], 1.);
         assert_eq!(first.weights[86], 0.);

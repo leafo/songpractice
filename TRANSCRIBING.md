@@ -4,13 +4,15 @@
 
 Keep the recording local. If multiple takes match, confirm which one to use. For corrections, edit the existing chart and listen around the reported cue.
 
-For a new chart, choose a unique slug. The helper requires Python 3, FFmpeg and ffprobe.
+Before creating a chart, rename the incoming recording in `songs/` to `Artist - Title` (keeping its extension) and use the same base name for the chart.
+
+The helper requires Python 3, FFmpeg and ffprobe.
 
 ```sh
-python3 tools/prepare_song.py "../Artist - Title.mp3" artist-title --clips
+python3 tools/prepare_song.py "songs/Artist - Title.mp3" --clips
 ```
 
-The helper writes the decoded duration and relative audio path to `songs/artist-title.json.draft`. The player ignores drafts. With `--clips`, it also creates 20-second mono WAVs with two seconds of overlap, named by start time in seconds.
+The helper writes the decoded duration and relative audio path to `songs/Artist - Title.json.draft`. The player ignores drafts. With `--clips`, it also creates 20-second mono WAVs with two seconds of overlap, named by start time in seconds.
 
 ## 2. Listen and map the performance
 
@@ -40,6 +42,7 @@ Use the [v1 format](#song-format-v1). Keep one bar or event per line.
 - Group lyrics into short phrases. Time each word and the final release of each line. Check every word against each performed repeat. If a pickup starts before the previous phrase ends, keep the full release of the earlier phrase. Check both highlights during the overlap and just after the release.
 - Encode the lead vocal in `notes` using MIDI pitches. Keep the melody recognizable and singable. Preserve deliberate changes of pitch within a syllable, but simplify brief slides, vibrato and incidental ornaments. Time notes independently of words because consonants can precede the sung pitch.
 - Use `instrumentals` for playable leads in intros, instrumental breaks and outros. Assume the guitarist is singing during vocal phrases. Leave out busy riffs under the voice and allow time to return to chords before each vocal pickup. Give each passage a short name and trace its main notes in concert pitch. Include repeats in instrumental passages, check the octave and distinguish new attacks from echoes. For a purely instrumental recording, leave `lyrics` and `notes` empty.
+- For guitar slides, listen at reduced speed to distinguish a continuous glide from separately picked notes. Use one event per pluck. Time each slide from when the pitch starts moving until it reaches the target. Check that all pitches in the event are playable on one string.
 - Check the note labels against the recording. In the mixer, enable Instrumental and mute the recording to audition the part alone.
 
 ## 4. Verify the chart
@@ -54,7 +57,7 @@ For the least certain phrases, audition plausible alternatives in context. Reche
 `--check` validates chart structure, timing order, chord shapes and decoded duration within 50 ms.
 
 ```sh
-chart=songs/artist-title.json.draft
+chart="songs/Artist - Title.json.draft"
 cargo run -- --check "$chart"
 review=$(mktemp -d)
 SDL_VIDEODRIVER=offscreen cargo run -- --snapshot "$chart" "$review/phrase.png" 12.5
@@ -66,14 +69,14 @@ Snapshots use recording time. Inspect the first entrance, dense lyrics, mid-bar 
 To check a word boundary at half speed without changing pitch, adjust the start time in this command.
 
 ```sh
-ffmpeg -v error -ss 12.5 -i "../Artist - Title.mp3" -af 'atrim=duration=0.5,atempo=0.5' -ar 16000 -ac 1 "$review/word.wav"
+ffmpeg -v error -ss 12.5 -i "songs/Artist - Title.mp3" -af 'atrim=duration=0.5,atempo=0.5' -ar 16000 -ac 1 "$review/word.wav"
 ```
 
 After correcting the timing, check both sides of each edited cue. For a new chart, rename the draft and validate it again.
 
 ```sh
-mv -n "$chart" songs/artist-title.json
-cargo run -- --check songs/artist-title.json
+mv -n "$chart" "songs/Artist - Title.json"
+cargo run -- --check "songs/Artist - Title.json"
 ```
 
 Restart the player to load the chart. Remove temporary clips and review files. Report the chart path, key, meter, tempo range and any uncertain passages.
@@ -99,6 +102,8 @@ Times are seconds from the start of the recording, including leading silence and
 | shapes | Chord symbol to six characters, low E through high E. Use x for muted, 0 for open, 1–9 for frets. |
 | lyrics | Each line has a words array and a times array with one start per word plus the final release time. Times within a line strictly increase. Sort lines by start time, with at most two active at once. A line ends at its release timestamp, so another line can start there and reuse the same row. |
 | notes | Triples of note start, release and MIDI pitch. Middle C is 60. Multiple notes can belong to a word. |
-| instrumentals | Optional array of passages. Each has a nonempty `name` and a nonempty `notes` array of the same triples, sorted by start time. The name stays visible from the first attack through the last release, including rests. |
+| instrumentals | Optional array of passages. Each has a nonempty `name` and a nonempty `notes` array sorted by start time. Use `[start, end, pitch]` or `[start, end, pitch, [[from, to, target], ...]]`. The name stays visible from the first attack through the last release, including rests. |
+
+For slides, use absolute recording seconds and MIDI targets (0–127). Require `start <= from < to <= end`. Order moves by time without overlap. Each target must differ from the current pitch. Holds are implicit.
 
 Use `--capo 2` when preparing a draft for fret 2. Keep the key, chord symbols, shapes and melody in concert pitch. For example, an A chord with capo 2 displays a G shape. Include the original A fingering for the synth. You can also supply a G fingering in `shapes` to override the built-in diagram. Check unusual chords and slash bass notes at the intended fret. If no suitable diagram fits, the player shows just the transposed symbol.

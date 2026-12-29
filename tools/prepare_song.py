@@ -47,21 +47,24 @@ def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
         epilog="Enter lyric lines in start order. Up to two lines may overlap. "
-               "Keep each line’s final release time even if the next line starts earlier.",
+               "Keep each line’s final release time even if the next line starts earlier. "
+               "Use [start, end, pitch] for notes. For slides, use one event per pluck: "
+               "[start, end, pitch, [[from, to, target], ...]]. All times are recording seconds.",
     )
     parser.add_argument("audio", type=Path)
-    parser.add_argument("slug", help="new song name using letters, digits, - or _")
+    parser.add_argument("slug", nargs="?", help="override the chart name (defaults to the audio filename without its extension)")
     parser.add_argument("--capo", type=int, choices=range(13), default=0, help="default guitar capo fret (0 for off)")
     parser.add_argument("--clips", action="store_true", help="also write overlapping WAVs in a temporary directory")
     args = parser.parse_args()
-    if not re.fullmatch(r"[a-zA-Z0-9_-]+", args.slug):
+    if args.slug is not None and not re.fullmatch(r"[a-zA-Z0-9_-]+", args.slug):
         parser.error("Invalid slug")
     audio = args.audio.resolve(strict=True)
-    target = ROOT / "songs" / (args.slug + ".json")
+    name = args.slug or args.audio.stem
+    target = ROOT / "songs" / (name + ".json")
     target.parent.mkdir(exist_ok=True)
     draft = target.with_suffix(".json.draft")
     if target.exists() or draft.exists():
-        parser.error(f"Song or draft already exists for {args.slug}")
+        parser.error(f"Song or draft already exists for {name}")
     tags, duration = probe(audio)
     song = dict(version=1, title=tags.get("title", audio.stem), artist=tags.get("artist", ""),
                 audio=os.path.relpath(audio, target.parent), duration=duration,

@@ -42,7 +42,82 @@ fn quarter_note() -> u8 {
     4
 }
 
-pub type TimedNote = (f64, f64, u8);
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum NoteData {
+    Fixed(f64, f64, u8),
+    Sliding(f64, f64, u8, Vec<Slide>),
+}
+
+#[derive(Clone, Copy, Deserialize)]
+pub struct Slide(pub f64, pub f64, pub u8);
+
+#[derive(Clone, Deserialize)]
+#[serde(try_from = "NoteData")]
+pub struct TimedNote {
+    pub start: f64,
+    pub end: f64,
+    pub pitch: u8,
+    pub slides: Vec<Slide>,
+}
+
+impl From<(f64, f64, u8)> for TimedNote {
+    fn from((start, end, pitch): (f64, f64, u8)) -> Self {
+        Self {
+            start,
+            end,
+            pitch,
+            slides: Vec::new(),
+        }
+    }
+}
+
+impl TryFrom<NoteData> for TimedNote {
+    type Error = &'static str;
+
+    fn try_from(data: NoteData) -> Result<Self, Self::Error> {
+        match data {
+            NoteData::Fixed(a, b, p) => Ok((a, b, p).into()),
+            NoteData::Sliding(start, end, pitch, slides) => {
+                if slides.is_empty() {
+                    return Err("Omit the slide list for a steady note");
+                }
+                Ok(Self {
+                    start,
+                    end,
+                    pitch,
+                    slides,
+                })
+            }
+        }
+    }
+}
+
+impl TimedNote {
+    pub fn pitches(&self) -> impl Iterator<Item = u8> + '_ {
+        std::iter::once(self.pitch).chain(self.slides.iter().map(|s| s.2))
+    }
+
+    // Each pair of consecutive points defines a hold or glide. Touching
+    // slides and slides at the note boundaries leave no hold in between.
+    pub fn points(&self) -> impl Iterator<Item = (f64, u8)> + '_ {
+        let mut pitch = self.pitch;
+        let moves = self
+            .slides
+            .iter()
+            .flat_map(move |&Slide(from, to, target)| {
+                let start = (from, pitch);
+                pitch = target;
+                [start, (to, target)]
+            });
+        let last = self.slides.last().map_or(self.pitch, |s| s.2);
+        let mut previous = None;
+        std::iter::once((self.start, self.pitch))
+            .chain(moves)
+            .chain(std::iter::once((self.end, last)))
+            .filter(move |&(time, _)| previous.replace(time) != Some(time))
+    }
+}
 
 #[derive(Deserialize)]
 pub struct Instrumental {
@@ -72,12 +147,14 @@ impl PitchPassage {
     fn new(notes: &[TimedNote]) -> Self {
         let mut present = [false; 128];
         let mut end = 0_f64;
-        for &(_, release, pitch) in notes {
-            present[pitch as usize] = true;
-            end = end.max(release);
+        for n in notes {
+            for pitch in n.pitches() {
+                present[pitch as usize] = true;
+            }
+            end = end.max(n.end);
         }
         Self {
-            start: notes[0].0,
+            start: notes[0].start,
             end,
             pitches: (0..128u8).filter(|&m| present[m as usize]).collect(),
         }
@@ -133,12 +210,16 @@ impl Timeline {
             .iter()
             .map(|part| PitchPassage::new(&part.notes))
             .collect();
-        let note_ends = release_index(song.notes.iter().map(|n| n.1));
+        let note_ends = release_index(song.notes.iter().map(|n| n.end));
         // Keep short breaths inside a passage, even with overlapping releases.
         let mut all_passages = instrumental_passages.clone();
         let mut start = 0;
         for (i, &end) in note_ends.iter().enumerate() {
-            if song.notes.get(i + 1).is_none_or(|next| next.0 - end >= 4.) {
+            if song
+                .notes
+                .get(i + 1)
+                .is_none_or(|next| next.start - end >= 4.)
+            {
                 all_passages.push(PitchPassage::new(&song.notes[start..=i]));
                 start = i + 1;
             }
@@ -147,14 +228,14 @@ impl Timeline {
         let instrumental_ends: Vec<_> = song
             .instrumentals
             .iter()
-            .map(|part| release_index(part.notes.iter().map(|n| n.1)))
+            .map(|part| release_index(part.notes.iter().map(|n| n.end)))
             .collect();
         let lead_overlaps_lyrics =
             song.instrumentals
                 .iter()
                 .zip(&instrumental_ends)
                 .any(|(part, ends)| {
-                    let first = lyric_ends.partition_point(|&end| end <= part.notes[0].0);
+                    let first = lyric_ends.partition_point(|&end| end <= part.notes[0].start);
                     song.lyrics
                         .get(first)
                         .is_some_and(|line| line.times[0] < *ends.last().unwrap())
@@ -173,15 +254,31 @@ impl Timeline {
 
 fn validate_notes(notes: &[TimedNote], duration: f64) -> Result<()> {
     ensure!(
-        notes.windows(2).all(|p| p[0].0 <= p[1].0),
+        notes.windows(2).all(|p| p[0].start <= p[1].start),
         "Sort notes by start time"
     );
-    ensure!(
-        notes
-            .iter()
-            .all(|&(a, z, m)| a >= 0. && a < z && z <= duration && m <= 127),
-        "Invalid note time or pitch"
-    );
+    for n in notes {
+        ensure!(
+            n.start >= 0. && n.start < n.end && n.end <= duration && n.pitch <= 127,
+            "Invalid note time or pitch at {}s",
+            n.start
+        );
+        let mut time = n.start;
+        let mut pitch = n.pitch;
+        for &Slide(from, to, target) in &n.slides {
+            ensure!(
+                time <= from && from < to && to <= n.end,
+                "Slide {from}–{to}s must follow earlier slides and fit inside the note at {}s",
+                n.start
+            );
+            ensure!(
+                target <= 127 && target != pitch,
+                "Invalid slide from {pitch} to {target} at {from}s"
+            );
+            time = to;
+            pitch = target;
+        }
+    }
     Ok(())
 }
 
@@ -291,6 +388,10 @@ impl Song {
         }
         assign_lyric_lanes(&mut s.lyrics)?;
         validate_notes(&s.notes, s.duration)?;
+        ensure!(
+            s.notes.iter().all(|n| n.slides.is_empty()),
+            "Only instrumental notes can slide"
+        );
         for part in &s.instrumentals {
             ensure!(
                 !part.name.trim().is_empty() && !part.notes.is_empty(),
@@ -335,7 +436,7 @@ impl Song {
         self.instrumentals
             .iter()
             .zip(&self.timeline().instrumental_ends)
-            .find(|(part, ends)| part.notes[0].0 <= t && t < *ends.last().unwrap())
+            .find(|(part, ends)| part.notes[0].start <= t && t < *ends.last().unwrap())
             .map(|(part, _)| part)
     }
 
@@ -456,7 +557,11 @@ mod tests {
     #[test]
     fn timeline_keeps_sustained_notes_and_separate_instrumental_rows() {
         let mut song = Song::load(Path::new("sample_songs/old-dan-tucker.json")).unwrap();
-        song.notes = vec![(0., 4., 60), (1., 2., 64), (3., 6., 60)];
+        song.notes = vec![
+            (0., 4., 60).into(),
+            (1., 2., 64).into(),
+            (3., 6., 60).into(),
+        ];
         song.lyrics = vec![
             Line {
                 words: vec!["one".into()],
@@ -471,7 +576,7 @@ mod tests {
         ];
         song.instrumentals = vec![Instrumental {
             name: "Lead".into(),
-            notes: vec![(3.5, 5., 67), (4., 4.25, 72)],
+            notes: vec![(3.5, 5., 67).into(), (4., 4.25, 72).into()],
         }];
         let data = song.timeline();
         assert!(std::ptr::eq(data, song.timeline()));
@@ -484,10 +589,43 @@ mod tests {
     }
 
     #[test]
+    fn slide_points_include_holds_and_touching_moves() {
+        let notes: Vec<TimedNote> =
+            serde_json::from_str("[[0,1,60],[1,4,60,[[1,2,72],[2,3,65],[3.5,4,64]]]]").unwrap();
+        validate_notes(&notes, 4.).unwrap();
+        assert_eq!(PitchPassage::new(&notes).pitches, [60, 64, 65, 72]);
+        assert_eq!(
+            notes[1].points().collect::<Vec<_>>(),
+            [(1., 60), (2., 72), (3., 65), (3.5, 65), (4., 64)]
+        );
+    }
+
+    #[test]
+    fn reject_malformed_or_invalid_slides() {
+        for json in ["[0,1,60,62]", "[0,1,60,[]]", "[0,1,60,[[0,1]]]"] {
+            assert!(serde_json::from_str::<TimedNote>(json).is_err(), "{json}");
+        }
+        for moves in [
+            "[0,2,61]",
+            "[1,4,61]",
+            "[2,2,61]",
+            "[2,1,61]",
+            "[1,2,61],[1.5,3,62]",
+            "[2,3,61],[1,2,62]",
+            "[1,2,128]",
+            "[1,2,60]",
+            "[1,2,61],[2,3,61]",
+        ] {
+            let note = serde_json::from_str(&format!("[1,3,60,[{moves}]]")).unwrap();
+            assert!(validate_notes(&[note], 3.).is_err(), "{moves}");
+        }
+    }
+
+    #[test]
     fn instrumental_spans_rests_and_checks_note_bounds() {
         let part = Instrumental {
             name: "Lead".into(),
-            notes: vec![(1., 1.5, 60), (2., 3., 62)],
+            notes: vec![(1., 1.5, 60).into(), (2., 3., 62).into()],
         };
         assert!(validate_notes(&part.notes, 3.).is_ok());
         assert!(validate_notes(&part.notes, 2.99).is_err());
@@ -496,8 +634,8 @@ mod tests {
         assert!(song.active_instrumental(0.99).is_none());
         assert!(song.active_instrumental(1.).is_some() && song.active_instrumental(1.75).is_some());
         assert!(song.active_instrumental(3.).is_none());
-        assert!(validate_notes(&[(0., 1., 128)], 3.).is_err());
-        assert!(validate_notes(&[(1., 2., 60), (0., 1., 60)], 3.).is_err());
+        assert!(validate_notes(&[(0., 1., 128).into()], 3.).is_err());
+        assert!(validate_notes(&[(1., 2., 60).into(), (0., 1., 60).into()], 3.).is_err());
     }
 
     #[test]

@@ -24,6 +24,24 @@ struct Note {
     start: usize,
     end: usize,
     hz: f32,
+    log_rate: f64,
+    phase: f64,
+    attack: usize,
+    release: usize,
+}
+
+impl Note {
+    // Integrate frequency for a constant rate in semitones. Absolute frame
+    // positions keep the glide continuous across arbitrary audio buffers.
+    fn phase_at(&self, frame: usize) -> f64 {
+        let t = (frame - self.start) as f64 / RATE as f64;
+        let elapsed = if self.log_rate == 0. {
+            t
+        } else {
+            (self.log_rate * t).exp_m1() / self.log_rate
+        };
+        self.phase + std::f64::consts::TAU * f64::from(self.hz) * elapsed
+    }
 }
 
 pub struct Synth {
@@ -57,16 +75,53 @@ impl Synth {
                 notes: frequencies(&song.shapes[name], semitones),
             });
         }
-        let timed_note = |&(on, off, midi): &crate::song::TimedNote| {
-            (on < end && off > start).then(|| Note {
-                start: frame(on),
-                end: frame(off.min(end)),
-                hz: frequency(midi, semitones),
-            })
+        let append = |out: &mut Vec<Note>, notes: &[crate::song::TimedNote]| {
+            for n in notes {
+                let attack = frame(n.start);
+                let release = frame(n.end.min(end));
+                if attack >= release {
+                    continue;
+                }
+                let mut phase = 0.;
+                let mut points = n.points();
+                let mut previous = points.next().unwrap();
+                for next in points {
+                    let (from, pitch) = previous;
+                    let (to, target) = next;
+                    previous = next;
+                    let on = frame(from);
+                    let off = frame(to.min(end));
+                    if on >= off {
+                        continue;
+                    }
+                    // Use the original slope even when seeking or looping mid-slide.
+                    let semis = f64::from(target) - f64::from(pitch);
+                    let slope = semis * std::f64::consts::LN_2 / (12. * (to - from));
+                    let hz =
+                        frequency(pitch, semitones) * (slope * (start - from).max(0.)).exp() as f32;
+                    let note = Note {
+                        start: on,
+                        end: off,
+                        hz,
+                        phase,
+                        attack,
+                        release,
+                        log_rate: slope * RATE as f64 / rate,
+                    };
+                    phase = note.phase_at(off) % std::f64::consts::TAU;
+                    out.push(note);
+                }
+            }
         };
+        let mut melody = Vec::new();
+        append(&mut melody, &song.notes);
+        let mut instrumental = Vec::new();
+        for part in &song.instrumentals {
+            append(&mut instrumental, &part.notes);
+        }
         Self {
-            melody: song.notes.iter().filter_map(timed_note).collect(),
-            instrumental: song.instrumental_notes().filter_map(timed_note).collect(),
+            melody,
+            instrumental,
             chords,
             end: frame(end),
         }
@@ -99,11 +154,10 @@ impl Synth {
                 continue;
             }
             for (i, pair) in frames[from - offset..to - offset].iter_mut().enumerate() {
-                // Hold a steady pitch with a soft attack and release at each note edge.
-                let t = (from + i - note.start) as f32 / RATE as f32;
-                let left = (note.end - from - i) as f32 / RATE as f32;
+                let t = (from + i - note.attack) as f32 / RATE as f32;
+                let left = (note.release - from - i) as f32 / RATE as f32;
                 let envelope = (t / 0.012).min(left / 0.025).min(1.);
-                let phase = std::f32::consts::TAU * note.hz * t;
+                let phase = note.phase_at(from + i) as f32;
                 let tone = 0.24 * envelope * waveform(phase);
                 for v in pair {
                     *v += tone;
@@ -164,7 +218,7 @@ mod tests {
     fn transpose_shifts_every_synth_voice_without_retiming() {
         let mut song = Song::load("sample_songs/old-dan-tucker.json".as_ref()).unwrap();
         song.chords = vec![(1, 1, "G".into())];
-        song.notes = vec![(0.1, 0.5, 69)];
+        song.notes = vec![(0.1, 0.5, 69).into()];
         song.instrumentals = vec![crate::song::Instrumental {
             name: "Lead".into(),
             notes: song.notes.clone(),
@@ -180,7 +234,7 @@ mod tests {
     #[test]
     fn vocal_and_instrumental_guides_have_distinct_harmonics() {
         let mut song = Song::load("sample_songs/old-dan-tucker.json".as_ref()).unwrap();
-        song.notes = vec![(0., 0.5, 69)];
+        song.notes = vec![(0., 0.5, 69).into()];
         song.instrumentals = vec![crate::song::Instrumental {
             name: "Lead".into(),
             notes: song.notes.clone(),
@@ -209,12 +263,70 @@ mod tests {
     }
 
     #[test]
+    fn slides_keep_pitch_and_phase_across_holds_seeks_and_speed_changes() {
+        let mut song = Song::load("sample_songs/old-dan-tucker.json".as_ref()).unwrap();
+        song.instrumentals = serde_json::from_str(
+            r#"[{"name":"Lead","notes":[
+            [0,2.5,57,[[0.25,1.25,69],[1.5,2.5,57]]]
+        ]}]"#,
+        )
+        .unwrap();
+        for speed in [0.5, 1., 1.25] {
+            let rate = RATE as f64 / speed;
+            let synth = Synth::new(&song, 0., 2.5, rate, 6);
+            let notes = &synth.instrumental;
+            for pair in notes.windows(2) {
+                let left = &pair[0];
+                let right = &pair[1];
+                assert_eq!(left.release, right.release);
+                assert_eq!(left.attack, right.attack);
+                assert!((left.phase_at(left.end).sin() - right.phase.sin()).abs() < 1e-9);
+            }
+            // With a six-semitone transpose, both glides cross A4 halfway.
+            for (i, mid) in [(1, 0.75), (3, 2.)] {
+                let n = &notes[i];
+                let frame = (mid * rate).round() as usize;
+                let hz = (n.phase_at(frame + 1) - n.phase_at(frame - 1)) * RATE as f64
+                    / (2. * std::f64::consts::TAU);
+                assert!((hz - 440.).abs() < 0.02);
+                let seek = Synth::new(&song, mid, mid + 0.25, rate, 6);
+                let clipped = &seek.instrumental[0];
+                assert!((clipped.hz - 440.).abs() < 0.01);
+                assert_eq!(clipped.log_rate, n.log_rate);
+                assert_eq!(clipped.end, (rate * 0.25).round() as usize);
+            }
+            let mut whole = vec![0.; (rate * 2.5).round() as usize * 2];
+            synth.render_instrumental(0, &mut whole);
+            for (i, expected) in whole.chunks(1024).enumerate() {
+                let mut buf = [0.; 1024];
+                synth.render_instrumental(i * 512, &mut buf[..expected.len()]);
+                assert_eq!(&buf[..expected.len()], expected);
+            }
+        }
+    }
+
+    #[test]
+    fn touching_notes_with_matching_pitches_are_separate_attacks() {
+        let mut song = Song::load("sample_songs/old-dan-tucker.json".as_ref()).unwrap();
+        song.instrumentals = serde_json::from_str(
+            r#"[{"name":"Lead","notes":[[0,1,60,[[0,1,67]]],[1,2,67,[[1,2,60]]]]}]"#,
+        )
+        .unwrap();
+        let synth = Synth::new(&song, 0., 2., RATE as f64, 0);
+        let notes = &synth.instrumental;
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[0].release, RATE);
+        assert_eq!(notes[1].attack, RATE);
+        assert_eq!(notes[1].phase, 0.);
+    }
+
+    #[test]
     fn instrumental_guide_seeks_independently_of_the_vocal_track() {
         let mut song = Song::load("sample_songs/old-dan-tucker.json".as_ref()).unwrap();
         song.notes.clear();
         song.instrumentals.push(crate::song::Instrumental {
             name: "Lead".into(),
-            notes: vec![(0.1, 0.5, 69)],
+            notes: vec![(0.1, 0.5, 69).into()],
         });
         let synth = Synth::new(&song, 0.25, 0.75, RATE as f64, 0);
         let mut out = vec![0.; RATE];
@@ -228,7 +340,7 @@ mod tests {
     #[test]
     fn melody_follows_note_boundaries_and_keeps_pitch_at_practice_speeds() {
         let mut song = Song::load("sample_songs/old-dan-tucker.json".as_ref()).unwrap();
-        song.notes = vec![(0.1, 0.6, 69), (0.8, 1.3, 57)];
+        song.notes = vec![(0.1, 0.6, 69).into(), (0.8, 1.3, 57).into()];
         for speed in [0.4, 1., 1.25] {
             let rate = RATE as f64 / speed;
             let synth = Synth::new(&song, 0., 1., rate, 0);
