@@ -769,7 +769,15 @@ fn draw_music(v: &Canvas, look: &Look, s: &Song, clock: Clock, zoom: f32, displa
             base
         }
     };
-    let bar = |n: &crate::song::TimedNote, color| {
+    let draw_note = |n: &crate::song::TimedNote, color| {
+        if !n.slides.is_empty() {
+            let points = n
+                .points()
+                .map(|(time, pitch)| v.pt(at(time), py(pitch as usize)))
+                .collect();
+            draw_slide(&v.p, points, look.note * v.y, color);
+            return;
+        }
         let l = at(n.start);
         v.fill(
             v.rect(
@@ -783,13 +791,14 @@ fn draw_music(v: &Canvas, look: &Look, s: &Song, clock: Clock, zoom: f32, displa
         );
     };
     for n in vocal_notes {
-        bar(n, note_color(n.start, n.end, BLUE));
+        draw_note(n, note_color(n.start, n.end, BLUE));
     }
     for n in instrumental_notes {
         if at(n.end) < 0. || at(n.start) > look.width {
             continue;
         }
         let color = note_color(n.start, n.end, LAVENDER);
+        draw_note(n, color);
         let label = |x, pitch: u8, size| {
             v.txt(
                 x,
@@ -805,7 +814,6 @@ fn draw_music(v: &Canvas, look: &Look, s: &Song, clock: Clock, zoom: f32, displa
         };
         let size = 24. * zoom.min(1.);
         if n.slides.is_empty() {
-            bar(n, color);
             label((at(n.start) + at(n.end)) * 0.5, n.pitch, size);
             continue;
         }
@@ -822,11 +830,6 @@ fn draw_music(v: &Canvas, look: &Look, s: &Song, clock: Clock, zoom: f32, displa
             pitch = target;
         }
         label(x, pitch, size.min(previous_gap * 0.75));
-        let points = n
-            .points()
-            .map(|(time, pitch)| v.pt(at(time), py(pitch as usize)))
-            .collect();
-        draw_slide(&v.p, points, look.note * v.y, color);
     }
     let mut right = [-10000.; 2];
     let timed_lyrics = if show_lyrics {

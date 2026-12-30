@@ -388,10 +388,6 @@ impl Song {
         }
         assign_lyric_lanes(&mut s.lyrics)?;
         validate_notes(&s.notes, s.duration)?;
-        ensure!(
-            s.notes.iter().all(|n| n.slides.is_empty()),
-            "Only instrumental notes can slide"
-        );
         for part in &s.instrumentals {
             ensure!(
                 !part.name.trim().is_empty() && !part.notes.is_empty(),

@@ -306,6 +306,28 @@ mod tests {
     }
 
     #[test]
+    fn vocal_glides_load_and_seek_through_multiple_moves() {
+        let mut chart: serde_json::Value =
+            serde_json::from_str(include_str!("../sample_songs/old-dan-tucker.json")).unwrap();
+        chart["notes"] = serde_json::json!([[1, 4, 57, [[1, 2, 69], [2, 3, 57]]]]);
+        let path =
+            std::env::temp_dir().join(format!("songpractice-vocal-{}.json", std::process::id()));
+        std::fs::write(&path, chart.to_string()).unwrap();
+        let loaded = Song::load(&path);
+        std::fs::remove_file(path).unwrap();
+        let song = loaded.unwrap();
+        let synth = Synth::new(&song, 2.5, 4., RATE as f64, 6);
+        let [glide, hold] = synth.melody.as_slice() else {
+            panic!("expected a glide and a hold")
+        };
+        assert!((glide.hz - 440.).abs() < 0.01);
+        assert!(glide.log_rate < 0.);
+        assert_eq!(glide.end, RATE / 2);
+        assert_eq!(glide.release, hold.release);
+        assert_eq!(glide.attack, hold.attack);
+    }
+
+    #[test]
     fn touching_notes_with_matching_pitches_are_separate_attacks() {
         let mut song = Song::load("sample_songs/old-dan-tucker.json".as_ref()).unwrap();
         song.instrumentals = serde_json::from_str(

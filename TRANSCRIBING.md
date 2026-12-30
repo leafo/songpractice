@@ -31,7 +31,7 @@ Cover the entire recording, including every repeat and the ending. How you work 
 ### Lyrics and vocal melody
 
 - Group lyrics into short phrases. Match the words to each performed repeat. If a pickup starts before the previous phrase ends, keep the full release of the earlier phrase.
-- Chart the melody the singer intends, as you would write it for another singer to learn. Simplify scoops, brief slides, vibrato and passing dips, but keep deliberate pitch changes within a syllable.
+- Chart the melody the singer intends, as you would write it for another singer to learn. Use glides for deliberate continuous pitch changes and separate notes for distinct steps, even within a syllable. Simplify incidental scoops, vibrato and passing dips.
 - Compare repeated phrases. Use the clearest performance to resolve uncertain notes while preserving deliberate variations.
 - Carry the intended pitch through the vowel. Tiny notes followed by gaps make the guide hard to sing, but keep real breaths and quick syllables.
 - Time notes independently of words because consonants can precede the sung pitch.
@@ -97,9 +97,9 @@ Times are seconds from the start of the recording, including leading silence and
 | chords | Ordered triples of bar, beat and symbol, starting at bar 1 beat 1. Each lasts until the next change. |
 | shapes | Chord symbol to six characters, low E through high E. Use x for muted, 0 for open, 1–9 for frets. |
 | lyrics | Each line has a words array and a times array with one start per word plus the final release time. Times within a line strictly increase. Sort lines by start time, with at most two active at once. A line ends at its release timestamp, so another line can start there and reuse the same row. |
-| notes | Triples of note start, release and MIDI pitch. Middle C is 60. Multiple notes can belong to a word. |
-| instrumentals | Optional array of passages. Each has a nonempty `name` and a nonempty `notes` array sorted by start time. Use `[start, end, pitch]` or `[start, end, pitch, [[from, to, target], ...]]`. The name stays visible from the first attack through the last release, including rests. |
+| notes | Vocal notes in start order. Use `[start, end, pitch]` or `[start, end, pitch, [[from, to, target], ...]]` for glides. Middle C is 60. Multiple notes can belong to a word. |
+| instrumentals | Optional array of passages. Each has a nonempty `name` and a nonempty `notes` array in the same format as vocal notes. The name stays visible from the first attack through the last release, including rests. |
 
-For slides, use absolute recording seconds and MIDI targets (0–127). Require `start <= from < to <= end`. Order moves by time without overlap. Each target must differ from the current pitch. Holds are implicit.
+For vocal and instrumental glides, use absolute recording seconds and MIDI targets (0–127). Require `start <= from < to <= end`. Order moves by time without overlap. Each target must differ from the current pitch. Holds are implicit.
 
 Use `--capo 2` when preparing a draft for fret 2. Keep the key, chord symbols, shapes and melody in concert pitch. For example, an A chord with capo 2 displays a G shape. Include the original A fingering for the synth. You can also supply a G fingering in `shapes` to override the built-in diagram. Check unusual chords and slash bass notes at the intended fret. If no suitable diagram fits, the player shows just the transposed symbol.
