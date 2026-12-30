@@ -6,55 +6,51 @@ Keep the recording local. If multiple takes match, confirm which one to use. For
 
 Before creating a chart, rename the incoming recording in `songs/` to `Artist - Title` (keeping its extension) and use the same base name for the chart.
 
-The helper requires Python 3, FFmpeg and ffprobe.
+The optional draft helper uses Python 3, FFmpeg and ffprobe to fill in metadata, decoded duration and the relative audio path.
 
 ```sh
-python3 tools/prepare_song.py "songs/Artist - Title.mp3" --clips
+python3 tools/prepare_song.py "songs/Artist - Title.mp3"
 ```
 
-The helper writes the decoded duration and relative audio path to `songs/Artist - Title.json.draft`. The player ignores drafts. With `--clips`, it also creates 20-second mono WAVs with two seconds of overlap, named by start time in seconds.
+The player ignores the resulting `songs/Artist - Title.json.draft`. Add `--clips` for overlapping 20-second WAVs named by start time in seconds.
 
-## 2. Listen and map the performance
+## 2. Transcribe by listening
 
-- Listen to the entire recording, including the ending. Retry skipped clips with shorter windows and flag any passages you couldn't hear.
-- Identify the lead vocal by ear before consulting automated pitch estimates. Listen directly to each phrase for the starting pitch, melodic contour and sustained notes.
-- Mark the first downbeat, pickups, pauses, vocal entrances and instrumental breaks. Check the grid against drum and bass attacks throughout, especially across section changes. Anchor individual beats to preserve tempo drift.
-- Identify the sounding key and chords by ear. Check thirds and inversions against the bass. Use playable standard-tuning shapes and mention any simplifications, alternate tuning or capo assumptions.
-- Leave the capo off by default. Only set a capo if the original arrangement is very difficult to play without one. Common barre chords alone don't warrant a capo.
+Use pitch tracking, onset detection and other signal analysis as needed. Verify the results by listening. Trackers can follow a guitar, backing harmony or overtone instead of the voice.
+
+Cover the entire recording, including every repeat and the ending. How you work through it is up to you.
+
+### Timing and chords
+
+- Beats follow the recording, including tempo drift and pauses. Make sure the first downbeat and any pickups are right, since everything else hangs off the grid.
+- Use the sounding key and chords, with thirds and inversions that match the bass. Choose playable standard-tuning shapes.
+- Leave the capo off unless the original arrangement is very difficult to play without one. Common barre chords alone don't warrant a capo.
+- Enter a held chord once. For drum-only passages, use `N.C.` with the shape `xxxxxx` to silence the chord guide.
 - The player labels keys as major and supports one meter per song with chord changes on whole beats. Flag any part of the arrangement that doesn't fit.
 
-### Identify the intended vocal melody
+### Lyrics and vocal melody
 
-Transcribe the melody the singer intends to sing, as you would write it for another singer to learn. Allow for imperfect intonation, scoops, slides and other expressive choices.
+- Group lyrics into short phrases. Match the words to each performed repeat. If a pickup starts before the previous phrase ends, keep the full release of the earlier phrase.
+- Chart the melody the singer intends, as you would write it for another singer to learn. Simplify scoops, brief slides, vibrato and passing dips, but keep deliberate pitch changes within a syllable.
+- Compare repeated phrases. Use the clearest performance to resolve uncertain notes while preserving deliberate variations.
+- Carry the intended pitch through the vowel. Tiny notes followed by gaps make the guide hard to sing, but keep real breaths and quick syllables.
+- Time notes independently of words because consonants can precede the sung pitch.
+- If the user supplies notation or another melodic reference, use it to establish the melody. The recording may differ in key, octave, timing, phrasing or arrangement.
 
-1. If the user supplies sheet music, notation or another melodic reference, use it to establish the intended melody. Check the recorded key, octave, timing, phrasing and arrangement for differences.
-2. Trace each phrase by ear before assigning pitches. Listen for repeated notes, steps, skips, leaps and changes of register. Compare the size and direction of intervals in similar phrases, especially at phrase endings.
-3. Establish the sounding key and identify which scale degrees recur in the clearest phrases. The melody may use a pentatonic scale, a full diatonic scale or a modal pattern. When a note is ambiguous, give more weight to the recurring intervals and pitches than to whether the note belongs to the underlying chord. Keep new scale degrees and chromatic notes when the melody supports them.
-4. Draft one representative melody for each repeated section. Compare all performances of that section and use the clearest examples to resolve uncertain phrases. Adapt the result to each repeat's syllable count, phrasing and deliberate melodic variations.
-5. Use pitch tracking and spectral analysis as supporting evidence for pitches, octaves and timing. Avoid rounding each measurement independently to the nearest semitone. If an estimate conflicts with what you hear, replay the passage at reduced speed without changing pitch. Check whether the tracker followed a guitar, backing harmony or overtone.
-6. Listen for tiny notes followed by gaps within a sung phrase. Carry the intended pitch through the vowel, simplify passing dips and retain real breaths and quick syllables. Check that the guide sounds singable and the note lengths communicate the rhythm on screen.
+### Instrumentals
 
-## 3. Encode the arrangement
+- Use `instrumentals` for playable leads in intros, instrumental breaks and outros. Assume the guitarist is singing during vocal phrases. Leave out busy riffs under the voice and allow time to return to chords before each vocal pickup.
+- Give each passage a short name and chart its main notes in concert pitch. Distinguish new attacks from echoes.
+- Use one event per pluck. Chart a slide only for a continuous glide, not separately picked notes, and time it from when the pitch starts moving until it reaches the target. All pitches in the event must be playable on one string.
+- For a purely instrumental recording, leave `lyrics` and `notes` empty.
 
-Use the [v1 format](#song-format-v1). Keep one bar or event per line.
+## 3. Verify the chart
 
-- Include all repeats and instrumental sections. Enter a held chord once. For drum-only passages, use `N.C.` with the shape `xxxxxx` to silence the chord guide.
-- Group lyrics into short phrases. Time each word and the final release of each line. Check every word against each performed repeat. If a pickup starts before the previous phrase ends, keep the full release of the earlier phrase. Check both highlights during the overlap and just after the release.
-- Encode the lead vocal in `notes` using MIDI pitches. Keep the melody recognizable and singable. Preserve deliberate changes of pitch within a syllable, but simplify brief slides, vibrato and incidental ornaments. Time notes independently of words because consonants can precede the sung pitch.
-- Use `instrumentals` for playable leads in intros, instrumental breaks and outros. Assume the guitarist is singing during vocal phrases. Leave out busy riffs under the voice and allow time to return to chords before each vocal pickup. Give each passage a short name and trace its main notes in concert pitch. Include repeats in instrumental passages, check the octave and distinguish new attacks from echoes. For a purely instrumental recording, leave `lyrics` and `notes` empty.
-- For guitar slides, listen at reduced speed to distinguish a continuous glide from separately picked notes. Use one event per pluck. Time each slide from when the pitch starts moving until it reaches the target. Check that all pitches in the event are playable on one string.
-- Check the note labels against the recording. In the mixer, enable Instrumental and mute the recording to audition the part alone.
+Use the [v1 format](#song-format-v1), with one bar or event per line.
 
-## 4. Verify the chart
+Listen to each synthesized guide on its own and against the recording throughout the song. Check that the vocal melody is recognizable and singable, and fix any pitch or timing errors.
 
-For songs with vocals, synthesize the charted `notes` and listen through every vocal passage, including repeats, twice.
-
-1. Listen to the vocal guide on its own. Check that the melody sounds coherent, recognizable and singable.
-2. Mix the guide with the original recording. Keep both the singer and guide clearly audible. Check for wrong pitches or octaves, extra notes, missed changes and early or late entrances and releases.
-
-For the least certain phrases, audition plausible alternatives in context. Recheck unexpected scale degrees, intervals that sound too small, differences between repeats and notes that may come from the accompaniment. Compare each alternative with the clearest repeat and any supplied reference. Correct discrepancies and replay each edited phrase both ways.
-
-`--check` validates chart structure, timing order, chord shapes and decoded duration within 50 ms.
+These commands check the file and show how it looks and plays. `--check` only validates chart structure, timing order, chord shapes and decoded duration within 50 ms. It can't tell whether the transcription is right.
 
 ```sh
 chart="songs/Artist - Title.json.draft"
@@ -64,22 +60,22 @@ SDL_VIDEODRIVER=offscreen cargo run -- --snapshot "$chart" "$review/phrase.png" 
 SDL_VIDEODRIVER=offscreen cargo run -- --export "$chart" "$review/opening.mp4" 15
 ```
 
-Snapshots use recording time. Inspect the first entrance, dense lyrics, mid-bar changes, a late repeat and the ending. Exports include the count-in. Listen for the transition from the clicks to the first downbeat.
+Snapshots use recording time. Exports include the count-in. Look over a few snapshots, especially where lyrics are dense or overlap, and check that the count-in leads into the first downbeat.
 
-To check a word boundary at half speed without changing pitch, adjust the start time in this command.
+To replay a passage at half speed without changing pitch:
 
 ```sh
 ffmpeg -v error -ss 12.5 -i "songs/Artist - Title.mp3" -af 'atrim=duration=0.5,atempo=0.5' -ar 16000 -ac 1 "$review/word.wav"
 ```
 
-After correcting the timing, check both sides of each edited cue. For a new chart, rename the draft and validate it again.
+If you used a draft, rename it and validate the finished chart.
 
 ```sh
 mv -n "$chart" "songs/Artist - Title.json"
 cargo run -- --check "songs/Artist - Title.json"
 ```
 
-Restart the player to load the chart. Remove temporary clips and review files. Report the chart path, key, meter, tempo range and any uncertain passages.
+Restart the player to load the chart. Remove temporary clips and review files. Report the chart path, key, meter, tempo range, any simplifications, alternate tuning or capo assumptions, and any passages you couldn't hear or are still unsure about.
 
 ## Song format v1
 

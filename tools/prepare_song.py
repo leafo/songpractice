@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 
@@ -44,22 +43,13 @@ def clips(audio, duration):
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description=__doc__,
-        epilog="Enter lyric lines in start order. Up to two lines may overlap. "
-               "Keep each line’s final release time even if the next line starts earlier. "
-               "Use [start, end, pitch] for notes. For slides, use one event per pluck: "
-               "[start, end, pitch, [[from, to, target], ...]]. All times are recording seconds.",
-    )
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("audio", type=Path)
-    parser.add_argument("slug", nargs="?", help="override the chart name (defaults to the audio filename without its extension)")
     parser.add_argument("--capo", type=int, choices=range(13), default=0, help="default guitar capo fret (0 for off)")
     parser.add_argument("--clips", action="store_true", help="also write overlapping WAVs in a temporary directory")
     args = parser.parse_args()
-    if args.slug is not None and not re.fullmatch(r"[a-zA-Z0-9_-]+", args.slug):
-        parser.error("Invalid slug")
     audio = args.audio.resolve(strict=True)
-    name = args.slug or args.audio.stem
+    name = args.audio.stem
     target = ROOT / "songs" / (name + ".json")
     target.parent.mkdir(exist_ok=True)
     draft = target.with_suffix(".json.draft")
